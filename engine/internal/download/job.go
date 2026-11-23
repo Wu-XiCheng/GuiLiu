@@ -260,10 +260,9 @@ func (j *Job) runSegments(file *os.File) error {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			select {
-			case errCh <- j.downloadSegment(ctx, i, file):
-			case <-ctx.Done():
-			}
+			// errCh holds one slot per segment, so this send can never block and
+			// can never be dropped by a cancelled sibling's select.
+			errCh <- j.downloadSegment(ctx, i, file)
 		}(i)
 	}
 
@@ -285,6 +284,11 @@ func (j *Job) runSegments(file *os.File) error {
 		if firstErr == nil {
 			firstErr = err
 		}
+	}
+	if firstErr == nil && ctx.Err() != nil {
+		// A pause or cancel stopped the transfer underneath us. Report that so
+		// run() does not mistake a short file for a complete one.
+		return ctx.Err()
 	}
 	return firstErr
 }
@@ -366,7 +370,11 @@ func (j *Job) prepare() error {
 		j.fileName = filepath.Base(path)
 		j.totalSize = p.Size
 		j.supportsRange = p.Ranges
-		j.connections = j.mgr.defaultConnections()
+		// Keep the per-job count chosen at creation (the dialog may override the
+		// global default); only fall back when the job never carried one.
+		if j.connections <= 0 {
+			j.connections = j.mgr.defaultConnections()
+		}
 		j.segments = buildSegments(p.Size, p.Ranges, j.connections)
 		j.segDone = nil
 	}
