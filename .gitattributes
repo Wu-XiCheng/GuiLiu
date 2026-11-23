@@ -1,0 +1,8 @@
+# Normalize text to LF in the repository so diffs stay stable across platforms.
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
+*.jpg binary
+*.exe binary
+*.dll binary
