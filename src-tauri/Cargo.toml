@@ -1,6 +1,6 @@
 [package]
 name = "guiliu"
-version = "0.4.0"
+version = "0.5.0"
 description = "Guiliu - a multi-connection downloader"
 authors = ["WuXicheng"]
 edition = "2021"
