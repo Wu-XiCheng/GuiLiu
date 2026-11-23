@@ -7,44 +7,71 @@
   </head>
   <body>
     <div id="app">
-      <header class="topbar">
-        <div class="brand">
-          <span class="brand-mark">归</span>
-          <span class="brand-name">归流</span>
-          <span class="brand-sub">多线程下载器</span>
+      <header class="shell" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region>
+          <span class="brand-mark" aria-hidden="true">归</span>
+          <span class="brand-text">
+            <span class="brand-name">归流</span>
+            <span class="brand-sub">多线程下载器</span>
+          </span>
         </div>
-        <div class="engine-state" id="engine-state">正在连接引擎…</div>
-        <button class="ghost-btn" id="open-settings" type="button">设置</button>
+        <div class="shell-right">
+          <span class="engine-state" id="engine-state">正在连接引擎…</span>
+          <button class="shell-btn" id="open-settings" type="button">设置</button>
+          <div class="window-ctrls">
+            <button class="win-btn" id="win-min" type="button" title="最小化" aria-label="最小化">
+              <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><path d="M4.5 9h9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" /></svg>
+            </button>
+            <button class="win-btn" id="win-max" type="button" title="最大化" aria-label="最大化">
+              <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><rect x="4.8" y="4.8" width="8.4" height="8.4" rx="1" fill="none" stroke="currentColor" stroke-width="1.2" /></svg>
+            </button>
+            <button class="win-btn win-close" id="win-close" type="button" title="关闭" aria-label="关闭">
+              <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" /></svg>
+            </button>
+          </div>
+        </div>
       </header>
 
-      <section class="composer">
-        <label for="url-input"></label><input
-          id="url-input"
-          class="url-input"
-          type="text"
-          spellcheck="false"
-          autocomplete="off"
-          placeholder="粘贴下载链接，回车开始"
-        />
-        <button class="ghost-btn paste-btn" id="paste-btn" type="button" title="从剪贴板粘贴链接">粘贴</button>
-        <button class="primary-btn" id="add-btn" type="button">开始下载</button>
-      </section>
-      <div class="composer-hint" id="composer-hint"></div>
+      <div class="workspace">
+        <section class="composer">
+          <input
+            id="url-input"
+            class="url-input"
+            type="text"
+            spellcheck="false"
+            autocomplete="off"
+            placeholder="粘贴下载链接，回车开始"
+          />
+          <button class="ghost-btn paste-btn" id="paste-btn" type="button" title="从剪贴板粘贴链接">粘贴</button>
+          <button class="primary-btn" id="add-btn" type="button">开始下载</button>
+        </section>
+        <div class="composer-hint" id="composer-hint"></div>
 
-      <main class="job-area" id="job-area">
-        <div class="empty" id="empty-state">
-          <div class="empty-glyph">↓</div>
-          <p class="empty-title">还没有任务</p>
-          <p class="empty-text">把一个直链丢进上面的输入框，归流会切成多段并发拉取。</p>
+        <div class="section-head">
+          <h2 class="section-title">传输列表</h2>
+          <span class="section-meta" id="list-meta"></span>
         </div>
-        <div class="job-list" id="job-list"></div>
-      </main>
+
+        <main class="job-area" id="job-area">
+          <div class="empty" id="empty-state">
+            <div class="empty-box">
+              <svg class="empty-glyph" viewBox="0 0 48 48" width="38" height="38" aria-hidden="true">
+                <path d="M24 7v25M24 32l-8.5-8.5M24 32l8.5-8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M9 39h30" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+              <p class="empty-title">还没有任务</p>
+              <p class="empty-text">把一个链接丢进上面的输入框，或直接拖进窗口。</p>
+            </div>
+          </div>
+          <div class="job-list" id="job-list"></div>
+        </main>
+      </div>
 
       <footer class="statusbar">
         <span id="stat-count">0 个任务</span>
         <span id="stat-speed"></span>
         <span class="spacer"></span>
-        <span class="muted" id="stat-engine"></span>
+        <span id="stat-engine"></span>
       </footer>
 
       <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
@@ -86,6 +113,36 @@
       </aside>
 
       <div class="toast" id="toast" hidden></div>
+
+      <div class="modal-backdrop" id="new-task-backdrop" hidden></div>
+      <section class="modal" id="new-task" role="dialog" aria-modal="true" aria-labelledby="new-task-title" hidden>
+        <header class="modal-head">
+          <h2 id="new-task-title">新建任务</h2>
+          <button class="ghost-btn" id="close-new-task" type="button">取消</button>
+        </header>
+        <div class="modal-body">
+          <p class="probe-info" id="probe-info">正在探测服务器…</p>
+          <label class="field">
+            <span class="field-label">文件名 <em>留空自动识别</em></span>
+            <input id="new-file-name" type="text" spellcheck="false" />
+          </label>
+          <label class="field">
+            <span class="field-label">保存到</span>
+            <div class="field-row">
+              <input id="new-dir" type="text" spellcheck="false" />
+              <button class="ghost-btn pick-btn" id="pick-new-dir" type="button">浏览</button>
+            </div>
+          </label>
+          <label class="field">
+            <span class="field-label">连接数 <em>1 – 32</em></span>
+            <input id="new-connections" type="number" min="1" max="32" />
+          </label>
+        </div>
+        <footer class="modal-foot">
+          <span class="save-state" id="new-task-hint"></span>
+          <button class="primary-btn" id="start-new-task" type="button">开始下载</button>
+        </footer>
+      </section>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

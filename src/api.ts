@@ -1,4 +1,4 @@
-import type { JobView, Settings } from "./types";
+import type { JobView, ProbeResult, Settings } from "./types";
 
 export interface EngineInfo {
   port: number;
@@ -45,8 +45,14 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const api = {
   health: () => request<{ ok: boolean; version: string }>("/api/health"),
   listJobs: () => request<JobView[]>("/api/jobs"),
-  createJob: (url: string) =>
-    request<JobView>("/api/jobs", { method: "POST", body: JSON.stringify({ url }) }),
+  probe: (url: string) =>
+    request<ProbeResult>("/api/probe", { method: "POST", body: JSON.stringify({ url }) }),
+  createJob: (payload: {
+    url: string;
+    fileName?: string;
+    dir?: string;
+    connections?: number;
+  }) => request<JobView>("/api/jobs", { method: "POST", body: JSON.stringify(payload) }),
   pause: (id: string) => request<JobView>(`/api/jobs/${id}/pause`, { method: "POST" }),
   resume: (id: string) => request<JobView>(`/api/jobs/${id}/resume`, { method: "POST" }),
   cancel: (id: string) => request<JobView>(`/api/jobs/${id}/cancel`, { method: "POST" }),

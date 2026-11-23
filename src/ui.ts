@@ -75,6 +75,7 @@ class JobRow {
   private readonly name: HTMLElement;
   private readonly status: HTMLElement;
   private readonly statusText: HTMLElement;
+  private readonly pct: HTMLElement;
   private readonly size: HTMLElement;
   private readonly speed: HTMLElement;
   private readonly conns: HTMLElement;
@@ -93,9 +94,9 @@ class JobRow {
     this.el.dataset.id = job.id;
     this.el.innerHTML = `
       <div class="job-main">
-        <div class="job-head">
+        <div class="job-top">
           <span class="job-name"></span>
-          <span class="job-status"><span class="job-status-text"></span></span>
+          <span class="job-pct"></span>
         </div>
         <div class="job-meta">
           <span class="size"></span>
@@ -107,10 +108,12 @@ class JobRow {
         <div class="segments"></div>
         <div class="job-error" hidden></div>
       </div>
+      <div class="job-side"><span class="job-status"><span class="job-status-text"></span></span></div>
       <div class="job-actions"></div>`;
     this.name = this.el.querySelector(".job-name") as HTMLElement;
     this.status = this.el.querySelector(".job-status") as HTMLElement;
     this.statusText = this.el.querySelector(".job-status-text") as HTMLElement;
+    this.pct = this.el.querySelector(".job-pct") as HTMLElement;
     this.size = this.el.querySelector(".size") as HTMLElement;
     this.speed = this.el.querySelector(".speed") as HTMLElement;
     this.conns = this.el.querySelector(".conns") as HTMLElement;
@@ -133,7 +136,9 @@ class JobRow {
     this.size.textContent = `${formatBytes(job.downloaded)} / ${total}`;
     this.speed.textContent = job.status === "downloading" ? formatSpeed(job.speed) : "";
     this.conns.textContent =
-      job.supportsRange && job.connections > 1 ? `${job.connections} 连接` : "";
+      job.status !== "completed" && job.supportsRange && job.connections > 1
+        ? `${job.connections} 连接`
+        : "";
     this.eta.textContent =
       job.status === "downloading"
         ? formatEta(job.totalSize - job.downloaded, job.speed)
@@ -143,6 +148,9 @@ class JobRow {
       job.totalSize > 0
         ? Math.min(100, Math.max(0, (job.downloaded / job.totalSize) * 100))
         : 0;
+    // A finished job already says "已完成" in the status column.
+    this.pct.textContent =
+      job.totalSize > 0 && job.status !== "completed" ? `${pct.toFixed(pct >= 10 ? 0 : 1)}%` : "";
     this.fill.style.width = `${pct}%`;
     this.fill.classList.toggle("is-paused", job.status === "paused" || job.status === "queued");
     this.fill.classList.toggle("is-error", job.status === "error" || job.status === "canceled");
@@ -173,7 +181,13 @@ class JobRow {
   }
 
   private renderSegments(job: JobView): void {
-    const multi = job.segments.length > 1 && job.status !== "completed";
+    // Per-segment bars describe work in flight; finished or failed jobs read
+    // better as one aggregate bar.
+    const multi =
+      job.segments.length > 1 &&
+      job.status !== "completed" &&
+      job.status !== "error" &&
+      job.status !== "canceled";
     this.el.classList.toggle("has-segments", multi);
     if (!multi) {
       if (this.lastSegmentCount !== 0) {
@@ -187,8 +201,12 @@ class JobRow {
       this.segments.replaceChildren();
       this.segmentBars.length = 0;
       for (let i = 0; i < job.segments.length; i += 1) {
+        const seg = job.segments[i];
         const bar = document.createElement("div");
         bar.className = "segment";
+        // Segment widths mirror their byte ranges so the strip stays honest
+        // when the last segment is shorter than the rest.
+        bar.style.flexGrow = String(seg ? seg.end - seg.start + 1 : 1);
         const fill = document.createElement("div");
         fill.className = "segment-done";
         bar.appendChild(fill);

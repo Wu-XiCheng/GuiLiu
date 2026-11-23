@@ -2,8 +2,8 @@ import "./style.css";
 import { invoke } from "@tauri-apps/api/core";
 import { api, setEngine, subscribeJobs } from "./api";
 import type { EngineInfo } from "./api";
-import { JobList, formatSpeed } from "./ui";
-import type { JobView, Settings } from "./types";
+import { JobList, formatBytes, formatSpeed } from "./ui";
+import type { JobView, ProbeResult, Settings } from "./types";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -16,6 +16,7 @@ const emptyState = $("empty-state");
 const statCount = $("stat-count");
 const statSpeed = $("stat-speed");
 const statEngine = $("stat-engine");
+const listMeta = $("list-meta");
 
 const drawer = $("drawer");
 const backdrop = $("drawer-backdrop");
@@ -24,6 +25,10 @@ const toastEl = $("toast");
 
 const list = new JobList(jobListEl, emptyState);
 let unsubscribe: () => void = () => {};
+let currentSettings: Settings | null = null;
+let pendingUrl = "";
+const newTask = $("new-task");
+const newTaskBackdrop = $("new-task-backdrop");
 
 function toast(message: string): void {
   toastEl.textContent = message;
@@ -34,6 +39,37 @@ function toast(message: string): void {
   }, 2600);
 }
 let toastTimer = 0;
+
+// Frameless window (tauri.conf.json decorations:false) means we own the
+// minimise/maximise/close buttons. In browser dev mode the import fails and
+// the buttons simply do nothing.
+type AppWindow = {
+  minimize: () => Promise<void>;
+  toggleMaximize: () => Promise<void>;
+  close: () => Promise<void>;
+};
+let appWindow: AppWindow | null = null;
+
+async function resolveWindow(): Promise<void> {
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    appWindow = getCurrentWindow();
+  } catch {
+    appWindow = null;
+  }
+}
+
+function wireWindowControls(): void {
+  const bind = (id: string, run: (w: AppWindow) => Promise<void>): void => {
+    $(id).addEventListener("click", () => {
+      if (appWindow) void run(appWindow);
+    });
+  };
+  bind("win-min", (w) => w.minimize());
+  bind("win-max", (w) => w.toggleMaximize());
+  bind("win-close", (w) => w.close());
+  void resolveWindow();
+}
 
 function setHint(message: string, isError = false): void {
   hint.textContent = message;
@@ -47,6 +83,7 @@ function updateStats(): void {
   statCount.textContent = `${jobs.length} 个任务`;
   const speed = downloading.reduce((sum, j) => sum + (j.speed > 0 ? j.speed : 0), 0);
   statSpeed.textContent = downloading.length > 0 ? `${downloading.length} 个下载中 · ${formatSpeed(speed)}` : "";
+  listMeta.textContent = jobs.length > 0 ? `共 ${jobs.length} 项` : "";
 }
 
 function applyJobs(next: JobView[]): void {
@@ -66,15 +103,66 @@ async function addJob(): Promise<void> {
   }
   addBtn.disabled = true;
   setHint("正在探测服务器…");
+  let probe: ProbeResult | null = null;
   try {
-    await api.createJob(url);
+    probe = await api.probe(url);
+  } catch {
+    // A probe failure is not fatal: the job can still be created and will
+    // fall back to a single stream when the size is unknown.
+    probe = null;
+  } finally {
+    addBtn.disabled = false;
+    setHint("");
+  }
+  pendingUrl = probe?.finalUrl?.trim() || url;
+  const info = $("probe-info");
+  const conns = currentSettings?.connections ?? 8;
+  if (!probe) {
+    info.textContent = "服务器没有回应探测请求，仍可直接尝试下载。";
+  } else {
+    const size = probe.size > 0 ? formatBytes(probe.size) : "大小未知";
+    const shape = probe.ranges ? `支持分段，可开 ${conns} 路` : "不支持分段，将单流下载";
+    info.textContent = `${size} · ${shape}`;
+  }
+  $<HTMLInputElement>("new-file-name").value = probe?.fileName ?? "";
+  $<HTMLInputElement>("new-dir").value = currentSettings?.downloadDir ?? "";
+  $<HTMLInputElement>("new-connections").value = String(conns);
+  $("new-task-hint").textContent = "";
+  newTask.hidden = false;
+  newTaskBackdrop.hidden = false;
+  const nameInput = $<HTMLInputElement>("new-file-name");
+  nameInput.focus();
+  nameInput.select();
+}
+
+function closeNewTask(): void {
+  newTask.hidden = true;
+  newTaskBackdrop.hidden = true;
+  pendingUrl = "";
+}
+
+async function confirmNewTask(): Promise<void> {
+  const startBtn = $<HTMLButtonElement>("start-new-task");
+  const name = $<HTMLInputElement>("new-file-name").value.trim();
+  const dir = $<HTMLInputElement>("new-dir").value.trim();
+  const conns = Number($<HTMLInputElement>("new-connections").value);
+  startBtn.disabled = true;
+  $("new-task-hint").textContent = "正在创建任务…";
+  try {
+    await api.createJob({
+      url: pendingUrl || urlInput.value.trim(),
+      fileName: name || undefined,
+      dir: dir || undefined,
+      connections: Number.isFinite(conns) && conns > 0 ? conns : undefined,
+    });
+    closeNewTask();
     urlInput.value = "";
     setHint("");
     urlInput.focus();
   } catch (err) {
-    setHint(err instanceof Error ? err.message : String(err), true);
+    $("new-task-hint").textContent = err instanceof Error ? err.message : String(err);
   } finally {
-    addBtn.disabled = false;
+    startBtn.disabled = false;
   }
 }
 
@@ -131,6 +219,7 @@ function closeDrawer(): void {
 async function loadSettings(): Promise<void> {
   try {
     const s = await api.getSettings();
+    currentSettings = s;
     $<HTMLInputElement>("set-dir").value = s.downloadDir;
     $<HTMLInputElement>("set-connections").value = String(s.connections);
     $<HTMLInputElement>("set-concurrent").value = String(s.maxConcurrent);
@@ -143,8 +232,7 @@ async function loadSettings(): Promise<void> {
   }
 }
 
-async function pickDownloadDir(): Promise<void> {
-  const input = $<HTMLInputElement>("set-dir");
+async function pickDirInto(input: HTMLInputElement): Promise<boolean> {
   try {
     // Loaded lazily: in plain-browser debug mode the native dialog is absent.
     const { open } = await import("@tauri-apps/plugin-dialog");
@@ -156,11 +244,19 @@ async function pickDownloadDir(): Promise<void> {
     });
     if (typeof picked === "string" && picked) {
       input.value = picked;
-      saveState.textContent = "目录已选，点保存生效";
-      saveState.className = "save-state";
+      return true;
     }
+    return false;
   } catch {
     setHint("浏览器调试模式下无法打开目录选择器，请手动填写路径", true);
+    return false;
+  }
+}
+
+async function pickDownloadDir(): Promise<void> {
+  if (await pickDirInto($<HTMLInputElement>("set-dir"))) {
+    saveState.textContent = "目录已选，点保存生效";
+    saveState.className = "save-state";
   }
 }
 
@@ -174,6 +270,7 @@ async function saveSettings(): Promise<void> {
   };
   try {
     const saved = await api.putSettings(payload);
+    currentSettings = saved;
     $<HTMLInputElement>("set-connections").value = String(saved.connections);
     $<HTMLInputElement>("set-concurrent").value = String(saved.maxConcurrent);
     saveState.textContent = "已保存";
@@ -253,6 +350,7 @@ function wireDropTarget(): void {
 async function boot(): Promise<void> {
   wireJobActions();
   wireDropTarget();
+  wireWindowControls();
 
   addBtn.addEventListener("click", () => void addJob());
   $("paste-btn").addEventListener("click", () => void pasteFromClipboard());
@@ -264,12 +362,30 @@ async function boot(): Promise<void> {
   backdrop.addEventListener("click", closeDrawer);
   $("save-settings").addEventListener("click", () => void saveSettings());
   $("pick-dir").addEventListener("click", () => void pickDownloadDir());
+
+  $("start-new-task").addEventListener("click", () => void confirmNewTask());
+  $("close-new-task").addEventListener("click", closeNewTask);
+  newTaskBackdrop.addEventListener("click", closeNewTask);
+  $("pick-new-dir").addEventListener("click", () => void pickDirInto($<HTMLInputElement>("new-dir")));
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !newTask.hidden) closeNewTask();
+  });
+  for (const id of ["new-file-name", "new-dir", "new-connections"]) {
+    $(id).addEventListener("keydown", (ev) => {
+      if ((ev as KeyboardEvent).key === "Enter") {
+        ev.preventDefault();
+        void confirmNewTask();
+      }
+    });
+  }
   window.addEventListener("beforeunload", () => unsubscribe());
 
   try {
     setEngine(await resolveEngine());
     const health = await api.health();
     statEngine.textContent = `引擎 v${health.version}`;
+    // Settings need the engine URL, so they load only after setEngine above.
+    void loadSettings();
   } catch (err) {
     engineState.textContent = "引擎未连接";
     engineState.classList.add("failed");
