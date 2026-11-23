@@ -230,11 +230,11 @@ export class JobList {
 
   constructor(
     private readonly root: HTMLElement,
-    private readonly empty: HTMLElement,
+    private readonly empty?: HTMLElement,
   ) {}
 
   update(jobs: JobView[]): void {
-    this.empty.hidden = jobs.length > 0;
+    if (this.empty) this.empty.hidden = jobs.length > 0;
     const seen = new Set<string>();
 
     let previous: HTMLElement | null = null;

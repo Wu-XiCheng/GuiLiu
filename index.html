@@ -7,17 +7,45 @@
   </head>
   <body>
     <div id="app">
-      <header class="shell" data-tauri-drag-region>
+      <aside class="rail" data-tauri-drag-region>
         <div class="brand" data-tauri-drag-region>
           <span class="brand-mark" aria-hidden="true">归</span>
-          <span class="brand-text">
-            <span class="brand-name">归流</span>
-            <span class="brand-sub">多线程下载器</span>
-          </span>
+          <span class="brand-name">归流</span>
         </div>
-        <div class="shell-right">
+        <nav class="nav" aria-label="主导航">
+          <button class="nav-item is-active" type="button" data-page="overview">
+            <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true">
+              <rect x="3" y="3" width="6" height="6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3" />
+              <rect x="11" y="3" width="6" height="6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3" />
+              <rect x="3" y="11" width="6" height="6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3" />
+              <rect x="11" y="11" width="6" height="6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3" />
+            </svg>
+            <span>总览</span>
+          </button>
+          <button class="nav-item" type="button" data-page="downloads">
+            <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true">
+              <path d="M10 3v9M10 12l-3.4-3.4M10 12l3.4-3.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M4 16h12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+            </svg>
+            <span>下载管理</span>
+            <span class="nav-badge" id="nav-active" hidden></span>
+          </button>
+          <button class="nav-item" type="button" data-page="settings">
+            <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true">
+              <circle cx="10" cy="10" r="2.6" fill="none" stroke="currentColor" stroke-width="1.3" />
+              <path d="M10 2.8v2.2M10 15v2.2M2.8 10H5M15 10h2.2M4.9 4.9l1.6 1.6M13.5 13.5l1.6 1.6M15.1 4.9l-1.6 1.6M6.5 13.5l-1.6 1.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+            </svg>
+            <span>设置</span>
+          </button>
+        </nav>
+        <div class="rail-foot">
           <span class="engine-state" id="engine-state">正在连接引擎…</span>
-          <button class="shell-btn" id="open-settings" type="button">设置</button>
+        </div>
+      </aside>
+
+      <div class="stage">
+        <header class="stage-head" data-tauri-drag-region>
+          <h1 class="stage-title" id="page-title">总览</h1>
           <div class="window-ctrls">
             <button class="win-btn" id="win-min" type="button" title="最小化" aria-label="最小化">
               <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><path d="M4.5 9h9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" /></svg>
@@ -29,88 +57,146 @@
               <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" /></svg>
             </button>
           </div>
-        </div>
-      </header>
-
-      <div class="workspace">
-        <section class="composer">
-          <input
-            id="url-input"
-            class="url-input"
-            type="text"
-            spellcheck="false"
-            autocomplete="off"
-            placeholder="粘贴下载链接，回车开始"
-          />
-          <button class="ghost-btn paste-btn" id="paste-btn" type="button" title="从剪贴板粘贴链接">粘贴</button>
-          <button class="primary-btn" id="add-btn" type="button">开始下载</button>
-        </section>
-        <div class="composer-hint" id="composer-hint"></div>
-
-        <div class="section-head">
-          <h2 class="section-title">传输列表</h2>
-          <span class="section-meta" id="list-meta"></span>
-        </div>
-
-        <main class="job-area" id="job-area">
-          <div class="empty" id="empty-state">
-            <div class="empty-box">
-              <svg class="empty-glyph" viewBox="0 0 48 48" width="38" height="38" aria-hidden="true">
-                <path d="M24 7v25M24 32l-8.5-8.5M24 32l8.5-8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-                <path d="M9 39h30" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-              </svg>
-              <p class="empty-title">还没有任务</p>
-              <p class="empty-text">把一个链接丢进上面的输入框，或直接拖进窗口。</p>
-            </div>
-          </div>
-          <div class="job-list" id="job-list"></div>
-        </main>
-      </div>
-
-      <footer class="statusbar">
-        <span id="stat-count">0 个任务</span>
-        <span id="stat-speed"></span>
-        <span class="spacer"></span>
-        <span id="stat-engine"></span>
-      </footer>
-
-      <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
-      <aside class="drawer" id="drawer" hidden aria-label="设置">
-        <header class="drawer-head">
-          <h2>设置</h2>
-          <button class="ghost-btn" id="close-settings" type="button">关闭</button>
         </header>
-        <div class="drawer-body">
-          <label class="field">
-            <span class="field-label">下载目录</span>
-            <div class="field-row">
-              <input id="set-dir" type="text" spellcheck="false" />
-              <button class="ghost-btn pick-btn" id="pick-dir" type="button">浏览</button>
-            </div>
-          </label>
-          <label class="field">
-            <span class="field-label">每个任务的连接数 <em>1 – 32</em></span>
-            <input id="set-connections" type="number" min="1" max="32" />
-          </label>
-          <label class="field">
-            <span class="field-label">同时下载的任务数 <em>1 – 8</em></span>
-            <input id="set-concurrent" type="number" min="1" max="8" />
-          </label>
-          <label class="field">
-            <span class="field-label">代理 <em>留空则跟随系统</em></span>
-            <input id="set-proxy" type="text" spellcheck="false" placeholder="http://127.0.0.1:7890" />
-          </label>
-          <label class="check">
-            <input id="set-autoreveal" type="checkbox" />
-            <span>下载完成后在资源管理器中显示文件</span>
-          </label>
-          <p class="field-note">连接数与并发数在下次启动引擎时生效；代理仅在新建任务时生效。</p>
+
+        <div class="composer-bar" id="composer-bar">
+          <form class="composer" id="composer" autocomplete="off">
+            <input
+              id="url-input"
+              class="url-input"
+              type="text"
+              spellcheck="false"
+              autocomplete="off"
+              placeholder="粘贴下载链接，回车开始"
+            />
+            <button class="ghost-btn paste-btn" id="paste-btn" type="button" title="从剪贴板粘贴链接">粘贴</button>
+            <button class="primary-btn" id="add-btn" type="submit">开始下载</button>
+          </form>
+          <div class="composer-hint" id="composer-hint"></div>
         </div>
-        <footer class="drawer-foot">
-          <span class="save-state" id="save-state"></span>
-          <button class="primary-btn" id="save-settings" type="button">保存</button>
+
+        <div class="stage-body" id="stage-body">
+          <section class="page" id="page-overview">
+            <div class="stat-grid">
+              <article class="stat">
+                <span class="stat-label">全部任务</span>
+                <span class="stat-value" id="stat-all">0</span>
+                <span class="stat-note" id="stat-all-note">尚无任务</span>
+              </article>
+              <article class="stat">
+                <span class="stat-label">正在下载</span>
+                <span class="stat-value" id="stat-active">0</span>
+                <span class="stat-note" id="stat-active-note">—</span>
+              </article>
+              <article class="stat">
+                <span class="stat-label">已完成</span>
+                <span class="stat-value" id="stat-done">0</span>
+                <span class="stat-note" id="stat-done-note">—</span>
+              </article>
+              <article class="stat stat-accent">
+                <span class="stat-label">累计下载</span>
+                <span class="stat-value" id="stat-total">0 B</span>
+                <span class="stat-note" id="stat-total-note">含已移除文件的任务</span>
+              </article>
+            </div>
+            <section class="panel">
+              <header class="panel-head">
+                <h2 class="panel-title">最近任务</h2>
+                <button class="text-btn" id="goto-downloads" type="button">查看全部</button>
+              </header>
+              <div class="job-list" id="recent-list"></div>
+              <p class="panel-empty" id="recent-empty">还没有任务。复制一个下载链接，归流会自动认出它。</p>
+            </section>
+          </section>
+
+          <section class="page" id="page-downloads" hidden>
+            <div class="filters" id="filters">
+              <button class="chip is-active" type="button" data-filter="all">全部</button>
+              <button class="chip" type="button" data-filter="downloading">下载中</button>
+              <button class="chip" type="button" data-filter="paused">已暂停</button>
+              <button class="chip" type="button" data-filter="completed">已完成</button>
+              <button class="chip" type="button" data-filter="error">出错</button>
+              <span class="filters-meta" id="list-meta"></span>
+            </div>
+            <div class="list-panel">
+              <div class="job-list" id="job-list"></div>
+              <div class="empty" id="empty-state">
+                <div class="empty-box">
+                  <svg class="empty-glyph" viewBox="0 0 48 48" width="34" height="34" aria-hidden="true">
+                    <path d="M24 8v23M24 31l-8-8M24 31l8-8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M10 38h28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                  <p class="empty-title" id="empty-title">还没有任务</p>
+                  <p class="empty-text">把一个链接丢进上面的输入框，或直接拖进窗口。</p>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="page" id="page-settings" hidden>
+            <div class="settings-grid">
+              <section class="card">
+                <h2 class="card-title">下载</h2>
+                <label class="field">
+                  <span class="field-label">下载目录</span>
+                  <div class="field-row">
+                    <input id="set-dir" type="text" spellcheck="false" />
+                    <button class="ghost-btn pick-btn" id="pick-dir" type="button">浏览</button>
+                  </div>
+                </label>
+                <label class="field">
+                  <span class="field-label">每个任务的连接数 <em>1 – 32</em></span>
+                  <input id="set-connections" type="number" min="1" max="32" />
+                </label>
+                <label class="field">
+                  <span class="field-label">同时下载的任务数 <em>1 – 8</em></span>
+                  <input id="set-concurrent" type="number" min="1" max="8" />
+                </label>
+                <label class="check">
+                  <input id="set-autoreveal" type="checkbox" />
+                  <span>下载完成后在资源管理器中显示文件</span>
+                </label>
+              </section>
+
+              <section class="card">
+                <h2 class="card-title">网络</h2>
+                <label class="field">
+                  <span class="field-label">代理 <em>留空则跟随系统</em></span>
+                  <input id="set-proxy" type="text" spellcheck="false" placeholder="http://127.0.0.1:7890" />
+                </label>
+                <p class="field-note">代理在新建任务时生效；连接数与并发数在下次启动引擎后生效。</p>
+              </section>
+
+              <section class="card">
+                <h2 class="card-title">行为</h2>
+                <label class="check">
+                  <input id="set-clipboard" type="checkbox" />
+                  <span>监视剪贴板，复制下载链接时自动弹出新建任务</span>
+                </label>
+                <p class="field-note">只认以 http:// 或 https:// 开头、带路径且不含空格的地址；同一个链接不会重复弹出。</p>
+              </section>
+
+              <section class="card card-about">
+                <h2 class="card-title">关于</h2>
+                <p class="about-line"><span>界面</span><strong id="about-version">—</strong></p>
+                <p class="about-line"><span>引擎</span><strong id="stat-engine">—</strong></p>
+                <p class="about-line"><span>下载器</span><strong>归流 · 分片并发的直链下载</strong></p>
+              </section>
+            </div>
+            <div class="settings-foot">
+              <span class="save-state" id="save-state"></span>
+              <button class="primary-btn" id="save-settings" type="button">保存设置</button>
+            </div>
+          </section>
+        </div>
+
+        <footer class="statusbar">
+          <span id="stat-count">0 个任务</span>
+          <span id="stat-speed"></span>
+          <span class="spacer"></span>
+          <span id="stat-version"></span>
         </footer>
-      </aside>
+      </div>
 
       <div class="toast" id="toast" hidden></div>
 
@@ -118,28 +204,47 @@
       <section class="modal" id="new-task" role="dialog" aria-modal="true" aria-labelledby="new-task-title" hidden>
         <header class="modal-head">
           <h2 id="new-task-title">新建任务</h2>
-          <button class="ghost-btn" id="close-new-task" type="button">取消</button>
+          <button class="modal-close" id="close-new-task" type="button" title="关闭" aria-label="关闭">
+            <svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
+          </button>
         </header>
         <div class="modal-body">
-          <p class="probe-info" id="probe-info">正在探测服务器…</p>
-          <label class="field">
-            <span class="field-label">文件名 <em>留空自动识别</em></span>
-            <input id="new-file-name" type="text" spellcheck="false" />
-          </label>
-          <label class="field">
-            <span class="field-label">保存到</span>
-            <div class="field-row">
-              <input id="new-dir" type="text" spellcheck="false" />
-              <button class="ghost-btn pick-btn" id="pick-new-dir" type="button">浏览</button>
-            </div>
-          </label>
-          <label class="field">
-            <span class="field-label">连接数 <em>1 – 32</em></span>
-            <input id="new-connections" type="number" min="1" max="32" />
-          </label>
+          <p class="source-note" id="new-task-source" hidden>从剪贴板识别到链接</p>
+          <div class="form">
+            <label class="form-row" for="new-url">
+              <span class="form-label">链接</span>
+              <div class="form-control">
+                <input id="new-url" type="text" spellcheck="false" readonly />
+                <p class="probe-info" id="probe-info">正在探测服务器…</p>
+              </div>
+            </label>
+            <label class="form-row" for="new-file-name">
+              <span class="form-label">文件名</span>
+              <div class="form-control">
+                <input id="new-file-name" type="text" spellcheck="false" placeholder="留空则自动识别" />
+              </div>
+            </label>
+            <label class="form-row" for="new-dir">
+              <span class="form-label">保存到</span>
+              <div class="form-control">
+                <div class="field-row">
+                  <input id="new-dir" type="text" spellcheck="false" />
+                  <button class="ghost-btn pick-btn" id="pick-new-dir" type="button">选择</button>
+                </div>
+              </div>
+            </label>
+            <label class="form-row" for="new-connections">
+              <span class="form-label">连接数</span>
+              <div class="form-control">
+                <input id="new-connections" type="number" min="1" max="32" />
+                <p class="form-hint">支持分段时按连接数并发拉取，单段不少于 1 MB。</p>
+              </div>
+            </label>
+          </div>
         </div>
         <footer class="modal-foot">
           <span class="save-state" id="new-task-hint"></span>
+          <button class="ghost-btn" id="cancel-new-task" type="button">取消</button>
           <button class="primary-btn" id="start-new-task" type="button">开始下载</button>
         </footer>
       </section>

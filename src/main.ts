@@ -3,32 +3,77 @@ import { invoke } from "@tauri-apps/api/core";
 import { api, setEngine, subscribeJobs } from "./api";
 import type { EngineInfo } from "./api";
 import { JobList, formatBytes, formatSpeed } from "./ui";
-import type { JobView, ProbeResult, Settings } from "./types";
+import type { JobView, Settings } from "./types";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
+type Page = "overview" | "downloads" | "settings";
+type Filter = "all" | "downloading" | "paused" | "completed" | "error";
+
+const PAGE_TITLES: Record<Page, string> = {
+  overview: "总览",
+  downloads: "下载管理",
+  settings: "设置",
+};
+
+const FILTER_EMPTY: Record<Filter, string> = {
+  all: "还没有任务",
+  downloading: "没有正在下载的任务",
+  paused: "没有暂停的任务",
+  completed: "还没有完成的任务",
+  error: "没有出错的任务",
+};
+
+// ---------- elements ----------
+
 const engineState = $("engine-state");
+const pageTitle = $("page-title");
+const composerBar = $("composer-bar");
 const urlInput = $<HTMLInputElement>("url-input");
-const addBtn = $<HTMLButtonElement>("add-btn");
 const hint = $("composer-hint");
+const recentListEl = $("recent-list");
+const recentEmpty = $("recent-empty");
 const jobListEl = $("job-list");
 const emptyState = $("empty-state");
-const statCount = $("stat-count");
-const statSpeed = $("stat-speed");
-const statEngine = $("stat-engine");
+const emptyTitle = $("empty-title");
 const listMeta = $("list-meta");
-
-const drawer = $("drawer");
-const backdrop = $("drawer-backdrop");
-const saveState = $("save-state");
+const navActive = $("nav-active");
 const toastEl = $("toast");
 
-const list = new JobList(jobListEl, emptyState);
-let unsubscribe: () => void = () => {};
-let currentSettings: Settings | null = null;
-let pendingUrl = "";
+const statAll = $("stat-all");
+const statAllNote = $("stat-all-note");
+const statActive = $("stat-active");
+const statActiveNote = $("stat-active-note");
+const statDone = $("stat-done");
+const statDoneNote = $("stat-done-note");
+const statTotal = $("stat-total");
+const statCount = $("stat-count");
+const statSpeed = $("stat-speed");
+const statVersion = $("stat-version");
+
+const saveState = $("save-state");
 const newTask = $("new-task");
 const newTaskBackdrop = $("new-task-backdrop");
+const sourceNote = $("new-task-source");
+const urlField = $<HTMLInputElement>("new-url");
+const probeInfo = $("probe-info");
+const fileNameInput = $<HTMLInputElement>("new-file-name");
+const dirInput = $<HTMLInputElement>("new-dir");
+const connsInput = $<HTMLInputElement>("new-connections");
+const taskHint = $("new-task-hint");
+
+// ---------- state ----------
+
+const recentList = new JobList(recentListEl);
+const allList = new JobList(jobListEl, emptyState);
+let unsubscribe: () => void = () => {};
+let currentSettings: Settings | null = null;
+let filter: Filter = "all";
+let jobs: JobView[] = [];
+let pendingUrl = "";
+let pendingSource: "manual" | "clipboard" = "manual";
+
+// ---------- small helpers ----------
 
 function toast(message: string): void {
   toastEl.textContent = message;
@@ -40,9 +85,13 @@ function toast(message: string): void {
 }
 let toastTimer = 0;
 
-// Frameless window (tauri.conf.json decorations:false) means we own the
-// minimise/maximise/close buttons. In browser dev mode the import fails and
-// the buttons simply do nothing.
+function setHint(message: string, isError = false): void {
+  hint.textContent = message;
+  hint.classList.toggle("error", isError);
+}
+
+// ---------- window controls ----------
+
 type AppWindow = {
   minimize: () => Promise<void>;
   toggleMaximize: () => Promise<void>;
@@ -71,99 +120,105 @@ function wireWindowControls(): void {
   void resolveWindow();
 }
 
-function setHint(message: string, isError = false): void {
-  hint.textContent = message;
-  hint.classList.toggle("error", isError);
+// ---------- navigation ----------
+
+function setPage(next: Page): void {
+  pageTitle.textContent = PAGE_TITLES[next];
+  for (const item of document.querySelectorAll<HTMLElement>(".nav-item")) {
+    item.classList.toggle("is-active", item.dataset.page === next);
+  }
+  for (const section of document.querySelectorAll<HTMLElement>(".page")) {
+    section.hidden = section.id !== `page-${next}`;
+  }
+  // The composer belongs to the workspace, not to a page; settings does not
+  // need a download box.
+  composerBar.hidden = next === "settings";
+  if (next === "settings") {
+    saveState.textContent = "";
+    saveState.className = "save-state";
+    void loadSettings();
+  }
 }
 
-let jobs: JobView[] = [];
+function wireNavigation(): void {
+  for (const item of document.querySelectorAll<HTMLElement>(".nav-item")) {
+    item.addEventListener("click", () => {
+      const target = item.dataset.page as Page | undefined;
+      if (target) setPage(target);
+    });
+  }
+  $("goto-downloads").addEventListener("click", () => setPage("downloads"));
+}
+
+// ---------- job rendering ----------
+
+function applyFilter(rows: JobView[]): JobView[] {
+  switch (filter) {
+    case "all":
+      return rows;
+    case "downloading":
+      return rows.filter((j) => j.status === "downloading" || j.status === "queued");
+    case "paused":
+      return rows.filter((j) => j.status === "paused");
+    case "completed":
+      return rows.filter((j) => j.status === "completed");
+    case "error":
+      return rows.filter((j) => j.status === "error");
+  }
+}
 
 function updateStats(): void {
   const downloading = jobs.filter((j) => j.status === "downloading");
-  statCount.textContent = `${jobs.length} 个任务`;
+  const completed = jobs.filter((j) => j.status === "completed");
   const speed = downloading.reduce((sum, j) => sum + (j.speed > 0 ? j.speed : 0), 0);
+  const doneBytes = completed.reduce((sum, j) => sum + (j.totalSize > 0 ? j.totalSize : j.downloaded), 0);
+  const allBytes = jobs.reduce((sum, j) => sum + j.downloaded, 0);
+
+  statAll.textContent = String(jobs.length);
+  statAllNote.textContent =
+    jobs.length === 0
+      ? "尚无任务"
+      : downloading.length > 0
+        ? `${downloading.length} 个在下`
+        : "无进行中的任务";
+  statActive.textContent = String(downloading.length);
+  statActiveNote.textContent = downloading.length > 0 ? formatSpeed(speed) : "—";
+  statDone.textContent = String(completed.length);
+  statDoneNote.textContent = completed.length > 0 ? `共 ${formatBytes(doneBytes)}` : "—";
+  statTotal.textContent = formatBytes(allBytes);
+
+  statCount.textContent = `${jobs.length} 个任务`;
   statSpeed.textContent = downloading.length > 0 ? `${downloading.length} 个下载中 · ${formatSpeed(speed)}` : "";
-  listMeta.textContent = jobs.length > 0 ? `共 ${jobs.length} 项` : "";
+
+  navActive.hidden = downloading.length === 0;
+  navActive.textContent = String(downloading.length);
+
+  recentList.update(jobs.slice(0, 4));
+  recentEmpty.hidden = jobs.length > 0;
+
+  const shown = applyFilter(jobs);
+  allList.update(shown);
+  emptyTitle.textContent = FILTER_EMPTY[filter];
+  listMeta.textContent = jobs.length > 0 ? `${shown.length} / ${jobs.length} 项` : "";
 }
 
 function applyJobs(next: JobView[]): void {
   jobs = next;
-  list.update(next);
   updateStats();
   engineState.textContent = "引擎就绪";
   engineState.classList.remove("failed");
   engineState.classList.add("ready");
 }
 
-async function addJob(): Promise<void> {
-  const url = urlInput.value.trim();
-  if (!url) {
-    setHint("先粘贴一个链接。", true);
-    return;
-  }
-  addBtn.disabled = true;
-  setHint("正在探测服务器…");
-  let probe: ProbeResult | null = null;
-  try {
-    probe = await api.probe(url);
-  } catch {
-    // A probe failure is not fatal: the job can still be created and will
-    // fall back to a single stream when the size is unknown.
-    probe = null;
-  } finally {
-    addBtn.disabled = false;
-    setHint("");
-  }
-  pendingUrl = probe?.finalUrl?.trim() || url;
-  const info = $("probe-info");
-  const conns = currentSettings?.connections ?? 8;
-  if (!probe) {
-    info.textContent = "服务器没有回应探测请求，仍可直接尝试下载。";
-  } else {
-    const size = probe.size > 0 ? formatBytes(probe.size) : "大小未知";
-    const shape = probe.ranges ? `支持分段，可开 ${conns} 路` : "不支持分段，将单流下载";
-    info.textContent = `${size} · ${shape}`;
-  }
-  $<HTMLInputElement>("new-file-name").value = probe?.fileName ?? "";
-  $<HTMLInputElement>("new-dir").value = currentSettings?.downloadDir ?? "";
-  $<HTMLInputElement>("new-connections").value = String(conns);
-  $("new-task-hint").textContent = "";
-  newTask.hidden = false;
-  newTaskBackdrop.hidden = false;
-  const nameInput = $<HTMLInputElement>("new-file-name");
-  nameInput.focus();
-  nameInput.select();
-}
-
-function closeNewTask(): void {
-  newTask.hidden = true;
-  newTaskBackdrop.hidden = true;
-  pendingUrl = "";
-}
-
-async function confirmNewTask(): Promise<void> {
-  const startBtn = $<HTMLButtonElement>("start-new-task");
-  const name = $<HTMLInputElement>("new-file-name").value.trim();
-  const dir = $<HTMLInputElement>("new-dir").value.trim();
-  const conns = Number($<HTMLInputElement>("new-connections").value);
-  startBtn.disabled = true;
-  $("new-task-hint").textContent = "正在创建任务…";
-  try {
-    await api.createJob({
-      url: pendingUrl || urlInput.value.trim(),
-      fileName: name || undefined,
-      dir: dir || undefined,
-      connections: Number.isFinite(conns) && conns > 0 ? conns : undefined,
-    });
-    closeNewTask();
-    urlInput.value = "";
-    setHint("");
-    urlInput.focus();
-  } catch (err) {
-    $("new-task-hint").textContent = err instanceof Error ? err.message : String(err);
-  } finally {
-    startBtn.disabled = false;
-  }
+function wireJobActions(): void {
+  // One delegated listener covers both lists (recent + full).
+  document.addEventListener("click", (ev) => {
+    const target = (ev.target as HTMLElement).closest("button.action") as HTMLButtonElement | null;
+    if (!target) return;
+    const id = target.dataset.id;
+    const action = target.dataset.action;
+    if (id && action) void runAction(id, action);
+  });
 }
 
 async function runAction(id: string, action: string): Promise<void> {
@@ -193,28 +248,144 @@ async function runAction(id: string, action: string): Promise<void> {
   }
 }
 
-function wireJobActions(): void {
-  jobListEl.addEventListener("click", (ev) => {
-    const target = (ev.target as HTMLElement).closest("button.action") as HTMLButtonElement | null;
-    if (!target) return;
-    const id = target.dataset.id;
-    const action = target.dataset.action;
-    if (id && action) void runAction(id, action);
-  });
+function wireFilters(): void {
+  const chips = document.querySelectorAll<HTMLElement>("#filters .chip");
+  for (const chip of chips) {
+    chip.addEventListener("click", () => {
+      filter = (chip.dataset.filter as Filter) ?? "all";
+      for (const other of chips) other.classList.toggle("is-active", other === chip);
+      updateStats();
+    });
+  }
 }
 
-function openDrawer(): void {
-  drawer.hidden = false;
-  backdrop.hidden = false;
-  saveState.textContent = "";
-  saveState.className = "save-state";
-  void loadSettings();
+// ---------- new task dialog ----------
+
+/**
+ * Opens the new-task dialog for `url`, probing the server in the background.
+ * `from` only changes the caption: a clipboard hit should say where the link
+ * came from, so the dialog does not look like it opened by itself.
+ */
+async function openNewTask(url: string, from: "manual" | "clipboard"): Promise<void> {
+  if (!newTask.hidden) {
+    toast("已有一个新建任务窗口在等确认");
+    return;
+  }
+  pendingUrl = url;
+  pendingSource = from;
+  sourceNote.hidden = from !== "clipboard";
+  urlField.value = url;
+  fileNameInput.value = "";
+  dirInput.value = currentSettings?.downloadDir ?? "";
+  connsInput.value = String(currentSettings?.connections ?? 8);
+  probeInfo.textContent = "正在探测服务器…";
+  taskHint.textContent = "";
+  taskHint.className = "save-state";
+  newTask.hidden = false;
+  newTaskBackdrop.hidden = false;
+  fileNameInput.focus();
+
+  try {
+    const probe = await api.probe(url);
+    // The user may have closed the dialog while the probe was in flight.
+    if (newTask.hidden || pendingUrl !== url) return;
+    const conns = currentSettings?.connections ?? 8;
+    const size = probe.size > 0 ? formatBytes(probe.size) : "大小未知";
+    const shape = probe.ranges ? `支持分段，可开 ${conns} 路` : "不支持分段，将单流下载";
+    probeInfo.textContent = `${size} · ${shape}`;
+    if (probe.fileName && !fileNameInput.value) {
+      fileNameInput.value = probe.fileName;
+      fileNameInput.select();
+    }
+    if (probe.finalUrl) {
+      urlField.value = probe.finalUrl;
+      pendingUrl = probe.finalUrl;
+    }
+  } catch {
+    if (newTask.hidden || pendingUrl !== url) return;
+    probeInfo.textContent = "服务器没有回应探测请求，仍可直接尝试下载。";
+  }
 }
 
-function closeDrawer(): void {
-  drawer.hidden = true;
-  backdrop.hidden = true;
+function closeNewTask(): void {
+  newTask.hidden = true;
+  newTaskBackdrop.hidden = true;
+  pendingUrl = "";
 }
+
+async function confirmNewTask(): Promise<void> {
+  const startBtn = $<HTMLButtonElement>("start-new-task");
+  const name = fileNameInput.value.trim();
+  const dir = dirInput.value.trim();
+  const conns = Number(connsInput.value);
+  startBtn.disabled = true;
+  taskHint.textContent = "正在创建任务…";
+  taskHint.className = "save-state";
+  try {
+    await api.createJob({
+      url: pendingUrl || urlField.value.trim(),
+      fileName: name || undefined,
+      dir: dir || undefined,
+      connections: Number.isFinite(conns) && conns > 0 ? conns : undefined,
+    });
+    closeNewTask();
+    urlInput.value = "";
+    setHint(pendingSource === "clipboard" ? "已从剪贴板添加任务。" : "");
+    urlInput.focus();
+  } catch (err) {
+    taskHint.textContent = err instanceof Error ? err.message : String(err);
+    taskHint.className = "save-state bad";
+  } finally {
+    startBtn.disabled = false;
+  }
+}
+
+/** Reads the composer and opens the dialog for a manual add. */
+async function addJob(): Promise<void> {
+  const url = urlInput.value.trim();
+  if (!url) {
+    setHint("先粘贴一个链接。", true);
+    return;
+  }
+  setHint("");
+  await openNewTask(url, "manual");
+}
+
+// ---------- clipboard watch ----------
+
+/**
+ * The Rust side polls the clipboard and emits the first http(s) link it sees.
+ * The switch lives here (localStorage) and is pushed to Rust on boot.
+ */
+const CLIPBOARD_KEY = "guiliu.clipboardWatch";
+
+function clipboardEnabled(): boolean {
+  return window.localStorage.getItem(CLIPBOARD_KEY) !== "0";
+}
+
+async function pushClipboardSetting(): Promise<void> {
+  try {
+    await invoke("set_clipboard_watch", { enabled: clipboardEnabled() });
+  } catch {
+    // Browser debug mode: no Rust side, nothing to push.
+  }
+}
+
+function wireClipboardWatch(): void {
+  void import("@tauri-apps/api/event")
+    .then(({ listen }) =>
+      listen<string>("clipboard-link", (event) => {
+        const link = typeof event.payload === "string" ? event.payload.trim() : "";
+        if (!link || !clipboardEnabled()) return;
+        void openNewTask(link, "clipboard");
+      }),
+    )
+    .catch(() => {
+      // Not running inside Tauri; the composer still works by hand.
+    });
+}
+
+// ---------- settings ----------
 
 async function loadSettings(): Promise<void> {
   try {
@@ -225,6 +396,7 @@ async function loadSettings(): Promise<void> {
     $<HTMLInputElement>("set-concurrent").value = String(s.maxConcurrent);
     $<HTMLInputElement>("set-proxy").value = s.proxy;
     $<HTMLInputElement>("set-autoreveal").checked = s.autoOpenFolder;
+    $<HTMLInputElement>("set-clipboard").checked = clipboardEnabled();
   } catch (err) {
     saveState.textContent = "读取设置失败";
     saveState.className = "save-state bad";
@@ -253,13 +425,6 @@ async function pickDirInto(input: HTMLInputElement): Promise<boolean> {
   }
 }
 
-async function pickDownloadDir(): Promise<void> {
-  if (await pickDirInto($<HTMLInputElement>("set-dir"))) {
-    saveState.textContent = "目录已选，点保存生效";
-    saveState.className = "save-state";
-  }
-}
-
 async function saveSettings(): Promise<void> {
   const payload: Settings = {
     downloadDir: $<HTMLInputElement>("set-dir").value.trim(),
@@ -268,11 +433,14 @@ async function saveSettings(): Promise<void> {
     autoOpenFolder: $<HTMLInputElement>("set-autoreveal").checked,
     proxy: $<HTMLInputElement>("set-proxy").value.trim(),
   };
+  const watch = $<HTMLInputElement>("set-clipboard").checked;
+  window.localStorage.setItem(CLIPBOARD_KEY, watch ? "1" : "0");
   try {
     const saved = await api.putSettings(payload);
     currentSettings = saved;
     $<HTMLInputElement>("set-connections").value = String(saved.connections);
     $<HTMLInputElement>("set-concurrent").value = String(saved.maxConcurrent);
+    await invoke("set_clipboard_watch", { enabled: watch });
     saveState.textContent = "已保存";
     saveState.className = "save-state ok";
   } catch (err) {
@@ -281,15 +449,7 @@ async function saveSettings(): Promise<void> {
   }
 }
 
-async function resolveEngine(): Promise<EngineInfo> {
-  // A plain browser tab can be pointed at a running engine for debugging:
-  //   http://127.0.0.1:1420/?port=34567&token=...
-  const params = new URLSearchParams(location.search);
-  const port = params.get("port");
-  const token = params.get("token");
-  if (port && token) return { port: Number(port), token };
-  return invoke<EngineInfo>("engine_info");
-}
+// ---------- input plumbing ----------
 
 /** Returns a usable download URL, or null when the text is not one. */
 function extractUrl(text: string): string | null {
@@ -323,17 +483,17 @@ async function pasteFromClipboard(): Promise<void> {
 
 /** Accepts a URL dragged in from a browser window or another app. */
 function wireDropTarget(): void {
-  const composer = document.querySelector(".composer") as HTMLElement | null;
+  const composer = $("composer");
   document.addEventListener("dragover", (ev) => {
     ev.preventDefault();
-    composer?.classList.add("drop-active");
+    composer.classList.add("drop-active");
   });
   document.addEventListener("dragleave", (ev) => {
-    if (!ev.relatedTarget) composer?.classList.remove("drop-active");
+    if (!ev.relatedTarget) composer.classList.remove("drop-active");
   });
   document.addEventListener("drop", (ev) => {
     ev.preventDefault();
-    composer?.classList.remove("drop-active");
+    composer.classList.remove("drop-active");
     const dt = ev.dataTransfer;
     if (!dt) return;
     const raw = dt.getData("text/uri-list") || dt.getData("text/plain");
@@ -347,32 +507,59 @@ function wireDropTarget(): void {
   });
 }
 
+// ---------- boot ----------
+
+async function resolveEngine(): Promise<EngineInfo> {
+  // A plain browser tab can be pointed at a running engine for debugging:
+  //   http://127.0.0.1:1420/?port=34567&token=...
+  const params = new URLSearchParams(location.search);
+  const port = params.get("port");
+  const token = params.get("token");
+  if (port && token) return { port: Number(port), token };
+  return invoke<EngineInfo>("engine_info");
+}
+
 async function boot(): Promise<void> {
+  wireNavigation();
+  wireFilters();
   wireJobActions();
   wireDropTarget();
   wireWindowControls();
+  wireClipboardWatch();
+  void pushClipboardSetting();
 
-  addBtn.addEventListener("click", () => void addJob());
-  $("paste-btn").addEventListener("click", () => void pasteFromClipboard());
-  urlInput.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") void addJob();
+  $("composer").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    void addJob();
   });
-  $("open-settings").addEventListener("click", openDrawer);
-  $("close-settings").addEventListener("click", closeDrawer);
-  backdrop.addEventListener("click", closeDrawer);
+  urlInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      void addJob();
+    }
+  });
+  $("paste-btn").addEventListener("click", () => void pasteFromClipboard());
   $("save-settings").addEventListener("click", () => void saveSettings());
-  $("pick-dir").addEventListener("click", () => void pickDownloadDir());
+  $("pick-dir").addEventListener("click", () => void pickDirInto($<HTMLInputElement>("set-dir")));
+  $("pick-new-dir").addEventListener("click", () => void pickDirInto(dirInput));
+  $("set-clipboard").addEventListener("change", () => {
+    const on = $<HTMLInputElement>("set-clipboard").checked;
+    window.localStorage.setItem(CLIPBOARD_KEY, on ? "1" : "0");
+    void pushClipboardSetting();
+    saveState.textContent = on ? "剪贴板监视已开启" : "剪贴板监视已关闭";
+    saveState.className = "save-state";
+  });
 
   $("start-new-task").addEventListener("click", () => void confirmNewTask());
   $("close-new-task").addEventListener("click", closeNewTask);
+  $("cancel-new-task").addEventListener("click", closeNewTask);
   newTaskBackdrop.addEventListener("click", closeNewTask);
-  $("pick-new-dir").addEventListener("click", () => void pickDirInto($<HTMLInputElement>("new-dir")));
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && !newTask.hidden) closeNewTask();
   });
-  for (const id of ["new-file-name", "new-dir", "new-connections"]) {
-    $(id).addEventListener("keydown", (ev) => {
-      if ((ev as KeyboardEvent).key === "Enter") {
+  for (const el of [fileNameInput, dirInput, connsInput]) {
+    el.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
         ev.preventDefault();
         void confirmNewTask();
       }
@@ -383,7 +570,10 @@ async function boot(): Promise<void> {
   try {
     setEngine(await resolveEngine());
     const health = await api.health();
-    statEngine.textContent = `引擎 v${health.version}`;
+    const version = `v${health.version}`;
+    $("about-version").textContent = version;
+    $("stat-engine").textContent = version;
+    statVersion.textContent = `归流 ${version}`;
     // Settings need the engine URL, so they load only after setEngine above.
     void loadSettings();
   } catch (err) {
