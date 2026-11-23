@@ -88,6 +88,14 @@ npm run tauri:build                   # 产出 src-tauri/target/release/bundle/n
 
 引擎以 Tauri resource 形式打进安装包（`engine/guiliu-engine.exe`），安装后随壳启动、随壳退出。
 
+## 状态
+
+0.1.0 可用：分片并发下载、暂停/继续、取消、重试、崩溃恢复、打开文件/打开位置、拖入或粘贴链接、设置抽屉（目录/连接数/并发数/代理/完成后显示）、SSE 实时刷新。
+
+实测（本机，Windows 11 x64）：引擎峰值常驻内存 22 MB；空载 release 版壳 28–30 MB + 引擎 16.5 MB；WebView2 渲染进程另占约 120 MB（系统组件，不属于应用自有开销）。本机 Range 服务器上 8 连接拉 200 MB 无吞吐瓶颈；公网速度取决于服务器限速。
+
+已知缺口（下一版）：下载目录选择器（现需手输路径）、新建任务时改文件名/保存位置、全局限速、剪贴板监视自动建任务、浏览器扩展接管下载。
+
 ## 版本
 
 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 三处同步，`scripts/build-engine.ps1` 会把版本注入引擎二进制。发版时先改这三处，再 `scripts/set-version.ps1` 校验一致性。
