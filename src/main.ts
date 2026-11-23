@@ -2,8 +2,16 @@ import "./style.css";
 import { invoke } from "@tauri-apps/api/core";
 import { api, setEngine, subscribeJobs } from "./api";
 import type { EngineInfo } from "./api";
-import { JobList, formatBytes, formatSpeed } from "./ui";
-import type { JobView, Priority, Settings } from "./types";
+import { JobList, formatBytes, formatSpeed, STATUS_TEXT } from "./ui";
+import type {
+  AfterAllDone,
+  CategoryKind,
+  JobView,
+  PowerState,
+  Priority,
+  Settings,
+  SiteLimit,
+} from "./types";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -16,6 +24,16 @@ const SOURCE_LABEL: Record<Exclude<TaskSource, "manual">, string> = {
   clipboard: "从剪贴板识别到链接",
   extension: "从浏览器收到链接",
 };
+
+const CATEGORY_KINDS: CategoryKind[] = [
+  "video",
+  "audio",
+  "image",
+  "document",
+  "archive",
+  "program",
+  "other",
+];
 
 const PAGE_TITLES: Record<Page, string> = {
   overview: "总览",
@@ -80,6 +98,7 @@ const selected = new Set<string>();
 const recentList = new JobList(recentListEl);
 const allList = new JobList(jobListEl, emptyState, {
   selectable: true,
+  draggable: true,
   selected,
   onToggle: (id, picked) => {
     if (picked) selected.add(id);
@@ -93,6 +112,10 @@ let filter: Filter = "all";
 let jobs: JobView[] = [];
 let pendingUrl = "";
 let pendingSource: TaskSource = "manual";
+/** Host ceilings being edited in the settings page (saved with the form). */
+let siteLimits: SiteLimit[] = [];
+/** Job shown in the detail dialog, if any. */
+let detailId = "";
 
 // ---------- small helpers ----------
 
@@ -214,7 +237,9 @@ function updateStats(): void {
   navActive.hidden = downloading.length === 0;
   navActive.textContent = String(downloading.length);
 
-  recentList.update(jobs.slice(0, 4));
+  // The engine lists jobs in queue order; "recent" means newest by creation.
+  const newest = [...jobs].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  recentList.update(newest.slice(0, 4));
   recentEmpty.hidden = jobs.length > 0;
 
   const shown = applyFilter(jobs);
@@ -241,6 +266,12 @@ function applyJobs(next: JobView[]): void {
   engineState.textContent = "引擎就绪";
   engineState.classList.remove("failed");
   engineState.classList.add("ready");
+  // Keep an open detail dialog live; close it if the job vanished.
+  if (detailId) {
+    const job = jobs.find((j) => j.id === detailId);
+    if (job) renderDetail(job);
+    else closeDetail();
+  }
 }
 
 function wireJobActions(): void {
@@ -274,6 +305,9 @@ async function runAction(id: string, action: string): Promise<void> {
         break;
       case "remove":
         await api.remove(id);
+        break;
+      case "detail":
+        openDetail(id);
         break;
     }
   } catch (err) {
@@ -533,6 +567,12 @@ async function loadSettings(): Promise<void> {
     $<HTMLInputElement>("set-proxy").value = s.proxy;
     $<HTMLInputElement>("set-autoreveal").checked = s.autoOpenFolder;
     $<HTMLInputElement>("set-clipboard").checked = clipboardEnabled();
+    $<HTMLInputElement>("set-categories").checked = s.categoriesEnabled;
+    for (const kind of CATEGORY_KINDS) {
+      $<HTMLInputElement>(`cat-${kind}`).value = s.categoryDirs?.[kind] ?? "";
+    }
+    $<HTMLSelectElement>("set-after-done").value = s.afterAllDone;
+    renderSites(s.siteLimits ?? []);
   } catch (err) {
     saveState.textContent = "读取设置失败";
     saveState.className = "save-state bad";
@@ -562,6 +602,10 @@ async function pickDirInto(input: HTMLInputElement): Promise<boolean> {
 }
 
 async function saveSettings(): Promise<void> {
+  const categoryDirs = {} as Record<CategoryKind, string>;
+  for (const kind of CATEGORY_KINDS) {
+    categoryDirs[kind] = $<HTMLInputElement>(`cat-${kind}`).value.trim();
+  }
   const payload: Settings = {
     downloadDir: $<HTMLInputElement>("set-dir").value.trim(),
     connections: Number($<HTMLInputElement>("set-connections").value),
@@ -569,6 +613,10 @@ async function saveSettings(): Promise<void> {
     speedLimitKBps: Number($<HTMLInputElement>("set-speed-limit").value),
     autoOpenFolder: $<HTMLInputElement>("set-autoreveal").checked,
     proxy: $<HTMLInputElement>("set-proxy").value.trim(),
+    categoriesEnabled: $<HTMLInputElement>("set-categories").checked,
+    categoryDirs,
+    siteLimits,
+    afterAllDone: $<HTMLSelectElement>("set-after-done").value as AfterAllDone,
   };
   const watch = $<HTMLInputElement>("set-clipboard").checked;
   window.localStorage.setItem(CLIPBOARD_KEY, watch ? "1" : "0");
@@ -586,6 +634,147 @@ async function saveSettings(): Promise<void> {
     saveState.textContent = err instanceof Error ? err.message : "保存失败";
     saveState.className = "save-state bad";
   }
+}
+
+// ---------- site ceilings ----------
+
+function renderSites(limits: SiteLimit[]): void {
+  siteLimits = limits.filter((l) => (l.host ?? "").trim() !== "");
+  const list = $("site-list");
+  list.innerHTML = "";
+  for (const limit of siteLimits) {
+    const row = document.createElement("div");
+    row.className = "site-item";
+    const host = document.createElement("span");
+    host.className = "site-host";
+    host.textContent = limit.host;
+    const kbps = document.createElement("span");
+    kbps.className = "site-kbps";
+    kbps.textContent = limit.kbps > 0 ? `${limit.kbps} KB/s` : "不限";
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "site-remove";
+    del.title = "删除这条限速";
+    del.dataset.host = limit.host;
+    del.textContent = "×";
+    row.append(host, kbps, del);
+    list.appendChild(row);
+  }
+}
+
+function wireSites(): void {
+  $("site-list").addEventListener("click", (ev) => {
+    const btn = (ev.target as HTMLElement).closest<HTMLElement>(".site-remove");
+    if (!btn?.dataset.host) return;
+    renderSites(siteLimits.filter((l) => l.host !== btn.dataset.host));
+  });
+  $("site-add").addEventListener("click", () => {
+    const hostInput = $<HTMLInputElement>("site-host");
+    const kbpsInput = $<HTMLInputElement>("site-kbps");
+    const host = hostInput.value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    const kbps = Number(kbpsInput.value);
+    if (!host) {
+      setHint("先填要点名的域名，比如 example.com", true);
+      return;
+    }
+    if (!Number.isFinite(kbps) || kbps <= 0) {
+      setHint("限速要填一个大于 0 的 KB/s 数值", true);
+      return;
+    }
+    renderSites([...siteLimits.filter((l) => l.host !== host), { host, kbps }]);
+    hostInput.value = "";
+    kbpsInput.value = "";
+  });
+}
+
+// ---------- task detail ----------
+
+function stamp(v?: string): string {
+  if (!v) return "—";
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? v : d.toLocaleString();
+}
+
+function openDetail(id: string): void {
+  const job = jobs.find((j) => j.id === id);
+  if (!job) return;
+  detailId = id;
+  renderDetail(job);
+  $("detail").hidden = false;
+  $("detail-backdrop").hidden = false;
+}
+
+function closeDetail(): void {
+  detailId = "";
+  $("detail").hidden = true;
+  $("detail-backdrop").hidden = true;
+}
+
+function renderDetail(job: JobView): void {
+  $("detail-name").textContent = job.fileName || job.url;
+  const status = $("detail-status");
+  status.dataset.status = job.status;
+  const statusTextEl = status.querySelector(".job-status-text");
+  if (statusTextEl) statusTextEl.textContent = STATUS_TEXT[job.status];
+
+  const rows: Array<[string, string]> = [
+    ["来源地址", job.url],
+    ["最终地址", job.finalUrl || job.url],
+    ["保存位置", job.path || job.dir],
+    ["大小", job.totalSize > 0 ? formatBytes(job.totalSize) : "未知"],
+    ["已下载", formatBytes(job.downloaded)],
+    ["连接数", job.connections > 0 ? `${job.connections}${job.supportsRange ? "" : "（单流）"}` : "—"],
+    ["优先级", job.priority === "high" ? "高" : job.priority === "low" ? "低" : "普通"],
+    ["内容类型", job.contentType || "—"],
+    ["创建时间", stamp(job.createdAt)],
+    ["完成时间", stamp(job.completedAt)],
+  ];
+  if (job.error) rows.push(["错误", job.error]);
+
+  const grid = $("detail-grid");
+  grid.innerHTML = "";
+  for (const [label, value] of rows) {
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    dd.textContent = value;
+    grid.append(dt, dd);
+  }
+
+  const segs = job.segments ?? [];
+  $("detail-seg-summary").textContent =
+    segs.length > 0 ? `${segs.length} 段` : "尚未探测";
+  const list = $("detail-segments");
+  list.innerHTML = "";
+  segs.forEach((seg, i) => {
+    const size = seg.end - seg.start + 1;
+    const done = Math.min(Math.max(seg.done, 0), size);
+    const row = document.createElement("div");
+    row.className = "detail-seg";
+    if (size > 0 && done >= size) row.classList.add("is-done");
+    const idx = document.createElement("span");
+    idx.textContent = String(i + 1);
+    const bar = document.createElement("div");
+    bar.className = "detail-seg-bar";
+    const fill = document.createElement("div");
+    fill.className = "detail-seg-fill";
+    fill.style.width = size > 0 ? `${(done / size) * 100}%` : "0%";
+    bar.appendChild(fill);
+    const bytes = document.createElement("span");
+    bytes.className = "seg-bytes";
+    bytes.textContent = `${formatBytes(done)} / ${formatBytes(size)}`;
+    row.append(idx, bar, bytes);
+    list.appendChild(row);
+  });
+}
+
+function wireDetail(): void {
+  $("close-detail").addEventListener("click", closeDetail);
+  $("detail-done").addEventListener("click", closeDetail);
+  $("detail-backdrop").addEventListener("click", closeDetail);
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !$("detail").hidden) closeDetail();
+  });
 }
 
 // ---------- input plumbing ----------
@@ -633,6 +822,8 @@ function wireDropTarget(): void {
   const composer = $("composer");
   document.addEventListener("dragover", (ev) => {
     ev.preventDefault();
+    // Reordering rows must not flash the composer's "drop a link" state.
+    if ((ev.target as HTMLElement | null)?.closest(".job")) return;
     composer.classList.add("drop-active");
   });
   document.addEventListener("dragleave", (ev) => {
@@ -641,6 +832,8 @@ function wireDropTarget(): void {
   document.addEventListener("drop", (ev) => {
     ev.preventDefault();
     composer.classList.remove("drop-active");
+    // A row drag inside the list is a reorder, not a new link.
+    if ((ev.target as HTMLElement | null)?.closest(".job")) return;
     const dt = ev.dataTransfer;
     if (!dt) return;
     const raw = dt.getData("text/uri-list") || dt.getData("text/plain");
@@ -655,6 +848,95 @@ function wireDropTarget(): void {
 }
 
 // ---------- boot ----------
+
+// ---------- power bar ----------
+
+const POWER_VERB: Record<Exclude<PowerState["action"], "">, string> = {
+  shutdown: "关机",
+  sleep: "睡眠",
+};
+
+function updatePower(state: PowerState): void {
+  const bar = $("power-bar");
+  if (!state.action) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  $("power-text").textContent = `全部任务已完成，${state.seconds} 秒后${POWER_VERB[state.action]}`;
+}
+
+function wirePower(): void {
+  $("power-cancel").addEventListener("click", async () => {
+    try {
+      await api.cancelPower();
+      toast("已取消");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err));
+    }
+  });
+}
+
+// ---------- drag to reorder ----------
+
+function wireReorder(): void {
+  let dragged: HTMLElement | null = null;
+
+  const clearMarks = (): void => {
+    for (const el of jobListEl.querySelectorAll(".job")) {
+      el.classList.remove("drop-before", "drop-after");
+    }
+  };
+
+  jobListEl.addEventListener("dragstart", (ev) => {
+    const row = (ev.target as HTMLElement).closest<HTMLElement>(".job");
+    if (!row) return;
+    dragged = row;
+    row.classList.add("is-dragging");
+    if (ev.dataTransfer) {
+      ev.dataTransfer.setData("text/plain", row.dataset.id ?? "");
+      ev.dataTransfer.effectAllowed = "move";
+    }
+  });
+
+  jobListEl.addEventListener("dragend", () => {
+    dragged?.classList.remove("is-dragging");
+    dragged = null;
+    clearMarks();
+  });
+
+  jobListEl.addEventListener("dragover", (ev) => {
+    if (!dragged) return;
+    const row = (ev.target as HTMLElement).closest<HTMLElement>(".job");
+    if (!row || row === dragged) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+    clearMarks();
+    const rect = row.getBoundingClientRect();
+    row.classList.add(ev.clientY > rect.top + rect.height / 2 ? "drop-after" : "drop-before");
+  });
+
+  jobListEl.addEventListener("drop", async (ev) => {
+    if (!dragged) return;
+    const row = (ev.target as HTMLElement).closest<HTMLElement>(".job");
+    if (!row || row === dragged) return;
+    ev.preventDefault();
+    const rect = row.getBoundingClientRect();
+    const after = ev.clientY > rect.top + rect.height / 2;
+    row.insertAdjacentElement(after ? "afterend" : "beforebegin", dragged);
+    clearMarks();
+    dragged = null;
+    const order = Array.from(jobListEl.querySelectorAll<HTMLElement>(".job"))
+      .map((el) => el.dataset.id ?? "")
+      .filter(Boolean);
+    try {
+      applyJobs(await api.setOrder(order));
+      toast("顺序已保存");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err));
+    }
+  });
+}
 
 async function resolveEngine(): Promise<EngineInfo> {
   // A plain browser tab can be pointed at a running engine for debugging:
@@ -674,6 +956,10 @@ async function boot(): Promise<void> {
   wireDropTarget();
   wireWindowControls();
   wireClipboardWatch();
+  wireSites();
+  wireDetail();
+  wireReorder();
+  wirePower();
   void pushClipboardSetting();
 
   $("composer").addEventListener("submit", (ev) => {
@@ -745,6 +1031,7 @@ async function boot(): Promise<void> {
       engineState.classList.remove("ready");
     },
     (url) => void openNewTask(url, "extension"),
+    updatePower,
   );
 }
 

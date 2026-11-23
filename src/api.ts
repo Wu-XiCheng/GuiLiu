@@ -1,4 +1,4 @@
-import type { JobView, Priority, ProbeResult, Settings } from "./types";
+import type { JobView, PowerState, Priority, ProbeResult, Settings } from "./types";
 
 export interface EngineInfo {
   port: number;
@@ -72,6 +72,9 @@ export const api = {
   reveal: (id: string) => request<JobView>(`/api/jobs/${id}/reveal`, { method: "POST" }),
   open: (id: string) => request<JobView>(`/api/jobs/${id}/open`, { method: "POST" }),
   remove: (id: string) => request<void>(`/api/jobs/${id}`, { method: "DELETE" }),
+  setOrder: (ids: string[]) =>
+    request<JobView[]>("/api/jobs/order", { method: "PUT", body: JSON.stringify({ ids }) }),
+  cancelPower: () => request<PowerState>("/api/power/cancel", { method: "POST" }),
   getSettings: () => request<Settings>("/api/settings"),
   putSettings: (s: Settings) =>
     request<Settings>("/api/settings", { method: "PUT", body: JSON.stringify(s) }),
@@ -82,6 +85,7 @@ export function subscribeJobs(
   onJobs: (jobs: JobView[]) => void,
   onError: () => void,
   onIngest?: (url: string) => void,
+  onPower?: (state: PowerState) => void,
 ): () => void {
   const source = new EventSource(`${engineBase()}/api/events?token=${encodeURIComponent(engineToken())}`);
   source.addEventListener("jobs", (ev) => {
@@ -97,6 +101,13 @@ export function subscribeJobs(
       if (payload.url) onIngest?.(payload.url);
     } catch {
       /* ignore malformed ingest frames */
+    }
+  });
+  source.addEventListener("power", (ev) => {
+    try {
+      onPower?.(JSON.parse((ev as MessageEvent<string>).data) as PowerState);
+    } catch {
+      /* ignore malformed power frames */
     }
   });
   source.onerror = onError;

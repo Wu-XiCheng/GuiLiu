@@ -176,12 +176,39 @@
               </section>
 
               <section class="card">
+                <h2 class="card-title">分类目录</h2>
+                <label class="check">
+                  <input id="set-categories" type="checkbox" />
+                  <span>按文件类型存放到子目录</span>
+                </label>
+                <div class="cat-grid">
+                  <label class="cat-item"><span>视频</span><input id="cat-video" type="text" spellcheck="false" /></label>
+                  <label class="cat-item"><span>音频</span><input id="cat-audio" type="text" spellcheck="false" /></label>
+                  <label class="cat-item"><span>图片</span><input id="cat-image" type="text" spellcheck="false" /></label>
+                  <label class="cat-item"><span>文档</span><input id="cat-document" type="text" spellcheck="false" /></label>
+                  <label class="cat-item"><span>压缩包</span><input id="cat-archive" type="text" spellcheck="false" /></label>
+                  <label class="cat-item"><span>程序</span><input id="cat-program" type="text" spellcheck="false" /></label>
+                  <label class="cat-item"><span>其他</span><input id="cat-other" type="text" spellcheck="false" /></label>
+                </div>
+                <p class="field-note">只对没在新建任务里手动指定目录的任务生效；改名后只影响新任务。</p>
+              </section>
+
+              <section class="card">
                 <h2 class="card-title">网络</h2>
                 <label class="field">
                   <span class="field-label">代理 <em>留空则跟随系统</em></span>
                   <input id="set-proxy" type="text" spellcheck="false" placeholder="http://127.0.0.1:7890" />
                 </label>
                 <p class="field-note">代理在新建任务时生效；连接数与并发数在下次启动引擎后生效。</p>
+                <div class="field">
+                  <span class="field-label">站点限速 <em>按域名单独限速，与全局限速叠加</em></span>
+                  <div class="site-list" id="site-list"></div>
+                  <div class="site-add">
+                    <input id="site-host" type="text" placeholder="example.com" spellcheck="false" />
+                    <input id="site-kbps" type="number" min="1" step="64" placeholder="KB/s" />
+                    <button class="ghost-btn" id="site-add" type="button">添加</button>
+                  </div>
+                </div>
               </section>
 
               <section class="card">
@@ -192,6 +219,15 @@
                 </label>
                 <p class="field-note">只认以 http:// 或 https:// 开头、带路径且不含空格的地址；同一个链接不会重复弹出。</p>
                 <p class="field-note" id="ingest-state">浏览器接管：检测中…</p>
+                <label class="field">
+                  <span class="field-label">全部任务完成后</span>
+                  <select id="set-after-done">
+                    <option value="">不操作</option>
+                    <option value="shutdown">关机</option>
+                    <option value="sleep">睡眠</option>
+                  </select>
+                </label>
+                <p class="field-note">只剩已完成任务时开始 60 秒倒计时，期间可在底部提示条里取消。</p>
               </section>
 
               <section class="card card-about">
@@ -217,6 +253,11 @@
       </div>
 
       <div class="toast" id="toast" hidden></div>
+
+      <div class="power-bar" id="power-bar" hidden>
+        <span id="power-text"></span>
+        <button class="ghost-btn" id="power-cancel" type="button">取消</button>
+      </div>
 
       <div class="modal-backdrop" id="new-task-backdrop" hidden></div>
       <section class="modal" id="new-task" role="dialog" aria-modal="true" aria-labelledby="new-task-title" hidden>
@@ -274,6 +315,32 @@
           <span class="save-state" id="new-task-hint"></span>
           <button class="ghost-btn" id="cancel-new-task" type="button">取消</button>
           <button class="primary-btn" id="start-new-task" type="button">开始下载</button>
+        </footer>
+      </section>
+
+      <div class="modal-backdrop" id="detail-backdrop" hidden></div>
+      <section class="modal modal-wide" id="detail" role="dialog" aria-modal="true" aria-labelledby="detail-title" hidden>
+        <header class="modal-head">
+          <h2 id="detail-title">任务详情</h2>
+          <button class="modal-close" id="close-detail" type="button" title="关闭" aria-label="关闭">
+            <svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" /></svg>
+          </button>
+        </header>
+        <div class="modal-body">
+          <div class="detail-head">
+            <strong id="detail-name">—</strong>
+            <span class="job-status" id="detail-status"><span class="job-status-text">—</span></span>
+          </div>
+          <dl class="detail-grid" id="detail-grid"></dl>
+          <div class="detail-seg-head">
+            <span>分段</span>
+            <span id="detail-seg-summary"></span>
+          </div>
+          <div class="detail-segments" id="detail-segments"></div>
+        </div>
+        <footer class="modal-foot">
+          <span class="save-state"></span>
+          <button class="ghost-btn" id="detail-done" type="button">关闭</button>
         </footer>
       </section>
     </div>

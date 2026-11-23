@@ -1,6 +1,6 @@
 import type { JobStatus, JobView } from "./types";
 
-const STATUS_TEXT: Record<JobStatus, string> = {
+export const STATUS_TEXT: Record<JobStatus, string> = {
   queued: "排队中",
   downloading: "下载中",
   paused: "已暂停",
@@ -47,31 +47,36 @@ function formatEta(remaining: number, speed: number): string {
 
 /** Actions still offered for a job in the given state. */
 function actionsFor(status: JobStatus): Array<{ action: string; label: string; danger?: boolean }> {
+  const detail = { action: "detail", label: "详情" };
   switch (status) {
     case "downloading":
       return [
         { action: "pause", label: "暂停" },
         { action: "cancel", label: "取消", danger: true },
+        detail,
       ];
     case "paused":
     case "queued":
       return [
         { action: "resume", label: "继续" },
         { action: "cancel", label: "取消", danger: true },
+        detail,
       ];
     case "error":
       return [
         { action: "resume", label: "重试" },
         { action: "cancel", label: "取消", danger: true },
+        detail,
       ];
     case "completed":
       return [
         { action: "open", label: "打开" },
         { action: "reveal", label: "打开位置" },
         { action: "remove", label: "移除记录", danger: true },
+        detail,
       ];
     case "canceled":
-      return [{ action: "remove", label: "移除记录", danger: true }];
+      return [{ action: "remove", label: "移除记录", danger: true }, detail];
   }
 }
 
@@ -263,6 +268,8 @@ export interface JobListOptions {
   selectable?: boolean;
   selected?: Set<string>;
   onToggle?: (id: string, picked: boolean) => void;
+  /** Let rows be dragged to change the queue order (downloads page only). */
+  draggable?: boolean;
 }
 
 export class JobList {
@@ -288,6 +295,7 @@ export class JobList {
       }
       row.update(job);
       row.setPicked(this.opts.selected?.has(job.id) ?? false, this.opts.selectable ?? false);
+      row.el.draggable = this.opts.draggable ?? false;
       // Keep DOM order in sync with the newest-first API order.
       const desired: ChildNode | null = previous
         ? previous.nextSibling

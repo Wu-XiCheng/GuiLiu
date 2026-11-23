@@ -28,6 +28,7 @@ export interface JobView {
   supportsRange: boolean;
   status: JobStatus;
   priority: Priority;
+  queueSeq: number;
   error?: string;
   contentType?: string;
   segments: Segment[];
@@ -36,6 +37,22 @@ export interface JobView {
   completedAt?: string;
 }
 
+export interface SiteLimit {
+  host: string;
+  kbps: number;
+}
+
+export type CategoryKind =
+  | "video"
+  | "audio"
+  | "image"
+  | "document"
+  | "archive"
+  | "program"
+  | "other";
+
+export type AfterAllDone = "" | "shutdown" | "sleep";
+
 export interface Settings {
   downloadDir: string;
   connections: number;
@@ -43,6 +60,16 @@ export interface Settings {
   speedLimitKBps: number;
   autoOpenFolder: boolean;
   proxy: string;
+  categoriesEnabled: boolean;
+  categoryDirs: Record<CategoryKind, string>;
+  siteLimits: SiteLimit[] | null;
+  afterAllDone: AfterAllDone;
+}
+
+/** The pending "when everything is done" action pushed over SSE. */
+export interface PowerState {
+  action: "" | "shutdown" | "sleep";
+  seconds: number;
 }
 
 export interface ProbeResult {
