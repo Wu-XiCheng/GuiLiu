@@ -2,9 +2,9 @@
 
 一个受够了付费墙的分片并发下载器。Tauri 2 做壳，Go 写引擎，进程常驻内存压到 **20 MB 出头**。
 
-![version](https://img.shields.io/badge/version-0.3.1-fe6e00) ![engine](https://img.shields.io/badge/engine-Go%201.24-00add8) ![shell](https://img.shields.io/badge/shell-Tauri%202-24c8db)
+![version](https://img.shields.io/badge/version-0.4.0-fe6e00) ![engine](https://img.shields.io/badge/engine-Go%201.24-00add8) ![shell](https://img.shields.io/badge/shell-Tauri%202-24c8db)
 
-![归流 0.3.1](docs/screenshot-0.3.1.png)
+![归流 0.4.0](docs/screenshot-0.4.0.png)
 
 ## 它是什么
 
@@ -13,7 +13,8 @@
 - **轻**：release 实测壳 28 MB、引擎 16.9 MB 常驻；8 连接跑 10 MB 文件峰值 22 MB；不 fork 子进程，不起 Node 服务。
 - **本地通信**：引擎只监听 `127.0.0.1` 随机端口，端口与一次性 token 通过 stdout 握手 `GLD_READY <port> <token>` 交给 Tauri，前端每个请求带 `X-Guiliu-Token`。
 - **无框架前端**：Vite + TypeScript + 原生 DOM，产物约 15 KB JS。
-- **界面**：无边框窗口，深色自绘标题栏 + 暖白工作区 + 单一橙色强调；列表按行排布，操作在行尾静默待命。
+- **界面**：无边框窗口；左侧深色导航分「总览 / 下载管理 / 设置」三块，右侧暖白工作区；单一橙色强调。
+- **剪贴板监视**：Rust 侧每 600 ms 读一次剪贴板序列号（不打开剪贴板），发现新的 http(s) 直链就弹出新建任务窗口并预填文件名与目录；同一链接不重复弹，可在设置里关掉。
 
 ## 架构
 
@@ -78,9 +79,12 @@ pwsh -File scripts/smoke-engine.ps1   # 真实公网下载 10 MB，校验字节�
 # 进程被杀后的恢复：先起本地限速服务器，再跑崩溃恢复测试
 python scripts/range_server.py 8899 100 --rate 2000000
 pwsh -File scripts/test-resume-restart.ps1   # 下载中强杀引擎 → 重启 → 恢复 → 续传 → 逐字节校验
+
+# 剪贴板监视（需先安装最新包）：复制链接 → 等弹窗 → 点开始 → 查任务落盘
+pwsh -File scripts/test-clipboard-click.ps1
 ```
 
-`range_server.py` 是一个 50 行的 Range 服务器：正文由 1 MiB 块合成，200 MB 的测试几乎不吃内存；`--rate` 用来把速度压到能观察暂停/续传的程度。
+`range_server.py` 是一个 50 行的 Range 服务器：正文由 1 MiB 块合成，200 MB 的测试几乎不吃内存；`--rate` 用来把速度压到能观察暂停/续传的程度。`test-clipboard-click.ps1` 用 `PrintWindow` 抓窗口（不受遮挡影响）并用真实鼠标事件点按钮，避免 `SendKeys` 跨进程失灵。
 
 ## 打包
 
@@ -93,11 +97,11 @@ npm run tauri:build                   # 产出 src-tauri/target/release/bundle/n
 
 ## 状态
 
-0.3.1 可用：分片并发下载、暂停/继续、取消、重试、崩溃恢复、打开文件/打开位置、拖入或粘贴链接、新建任务弹窗（探测大小与文件名、改保存目录与连接数）、原生目录选择器、设置抽屉（目录/连接数/并发数/代理/完成后显示）、SSE 实时刷新、无边框自绘标题栏。
+0.4.0 可用：分片并发下载、暂停/继续、取消、重试、崩溃恢复、打开文件/打开位置、拖入或粘贴链接、**剪贴板监视（复制直链即弹新建任务，可关）**、新建任务弹窗（探测大小与文件名、改保存目录与连接数）、原生目录选择器、**总览 / 下载管理 / 设置 三块导航**、SSE 实时刷新、无边框自绘标题栏。
 
 实测（本机，Windows 11 x64）：引擎峰值常驻内存 22 MB；空载 release 版壳 28–30 MB + 引擎 16.5 MB；WebView2 渲染进程另占约 120 MB（系统组件，不属于应用自有开销）。本机 Range 服务器上 8 连接拉 200 MB 无吞吐瓶颈；公网速度取决于服务器限速。
 
-已知缺口（下一版）：全局限速、剪贴板监视自动建任务、浏览器扩展接管下载、任务列表批量操作。
+已知缺口（下一版）：全局限速、浏览器扩展接管下载、任务列表批量操作、多任务同时下载时的队列优先级。
 
 ## 版本
 
