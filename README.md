@@ -2,9 +2,9 @@
 
 一个受够了付费墙的分片并发下载器。Tauri 2 做壳，Go 写引擎，进程常驻内存压到 **20 MB 出头**。
 
-![version](https://img.shields.io/badge/version-0.3.0-fe6e00) ![engine](https://img.shields.io/badge/engine-Go%201.24-00add8) ![shell](https://img.shields.io/badge/shell-Tauri%202-24c8db)
+![version](https://img.shields.io/badge/version-0.3.1-fe6e00) ![engine](https://img.shields.io/badge/engine-Go%201.24-00add8) ![shell](https://img.shields.io/badge/shell-Tauri%202-24c8db)
 
-![归流 0.3.0](docs/screenshot-0.3.0.png)
+![归流 0.3.1](docs/screenshot-0.3.1.png)
 
 ## 它是什么
 
@@ -93,7 +93,7 @@ npm run tauri:build                   # 产出 src-tauri/target/release/bundle/n
 
 ## 状态
 
-0.3.0 可用：分片并发下载、暂停/继续、取消、重试、崩溃恢复、打开文件/打开位置、拖入或粘贴链接、新建任务弹窗（探测大小与文件名、改保存目录与连接数）、原生目录选择器、设置抽屉（目录/连接数/并发数/代理/完成后显示）、SSE 实时刷新。
+0.3.1 可用：分片并发下载、暂停/继续、取消、重试、崩溃恢复、打开文件/打开位置、拖入或粘贴链接、新建任务弹窗（探测大小与文件名、改保存目录与连接数）、原生目录选择器、设置抽屉（目录/连接数/并发数/代理/完成后显示）、SSE 实时刷新、无边框自绘标题栏。
 
 实测（本机，Windows 11 x64）：引擎峰值常驻内存 22 MB；空载 release 版壳 28–30 MB + 引擎 16.5 MB；WebView2 渲染进程另占约 120 MB（系统组件，不属于应用自有开销）。本机 Range 服务器上 8 连接拉 200 MB 无吞吐瓶颈；公网速度取决于服务器限速。
 
