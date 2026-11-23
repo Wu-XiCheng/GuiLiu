@@ -536,6 +536,22 @@ body {
   border-color: rgba(232, 176, 75, 0.55);
 }
 
+.field-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.field-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.field-row .ghost-btn {
+  margin-left: 0;
+  flex-shrink: 0;
+}
+
 .check {
   display: flex;
   align-items: center;

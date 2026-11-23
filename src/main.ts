@@ -143,6 +143,27 @@ async function loadSettings(): Promise<void> {
   }
 }
 
+async function pickDownloadDir(): Promise<void> {
+  const input = $<HTMLInputElement>("set-dir");
+  try {
+    // Loaded lazily: in plain-browser debug mode the native dialog is absent.
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const picked = await open({
+      directory: true,
+      multiple: false,
+      title: "选择下载目录",
+      defaultPath: input.value.trim() || undefined,
+    });
+    if (typeof picked === "string" && picked) {
+      input.value = picked;
+      saveState.textContent = "目录已选，点保存生效";
+      saveState.className = "save-state";
+    }
+  } catch {
+    setHint("浏览器调试模式下无法打开目录选择器，请手动填写路径", true);
+  }
+}
+
 async function saveSettings(): Promise<void> {
   const payload: Settings = {
     downloadDir: $<HTMLInputElement>("set-dir").value.trim(),
@@ -242,6 +263,7 @@ async function boot(): Promise<void> {
   $("close-settings").addEventListener("click", closeDrawer);
   backdrop.addEventListener("click", closeDrawer);
   $("save-settings").addEventListener("click", () => void saveSettings());
+  $("pick-dir").addEventListener("click", () => void pickDownloadDir());
   window.addEventListener("beforeunload", () => unsubscribe());
 
   try {

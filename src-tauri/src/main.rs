@@ -115,6 +115,7 @@ fn spawn_engine(app: &tauri::AppHandle) -> Result<(EngineInfo, Child), String> {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();
             let (info, child) = spawn_engine(&handle)
