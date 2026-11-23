@@ -21,6 +21,14 @@ const (
 	StatusCanceled    Status = "canceled"
 )
 
+// Job priorities. A job with a higher rank is started before older ones so a
+// user can push something urgent ahead of a long queue.
+const (
+	PriorityHigh   = "high"
+	PriorityNormal = "normal"
+	PriorityLow    = "low"
+)
+
 // Segment is one contiguous byte range of the remote file.
 // End is inclusive. Done counts bytes already written for this segment.
 type Segment struct {
@@ -50,6 +58,7 @@ type JobView struct {
 	Downloaded    int64      `json:"downloaded"`
 	Speed         int64      `json:"speed"`
 	Connections   int        `json:"connections"`
+	Priority      string     `json:"priority"`
 	SupportsRange bool       `json:"supportsRange"`
 	Status        Status     `json:"status"`
 	Error         string     `json:"error,omitempty"`
@@ -89,6 +98,7 @@ type persistedJob struct {
 	LastModified  string     `json:"lastModified,omitempty"`
 	ContentType   string     `json:"contentType,omitempty"`
 	Connections   int        `json:"connections"`
+	Priority      string     `json:"priority,omitempty"`
 	Status        Status     `json:"status"`
 	Error         string     `json:"error,omitempty"`
 	Segments      []Segment  `json:"segments"`

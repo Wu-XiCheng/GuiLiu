@@ -16,14 +16,17 @@ import (
 	"time"
 
 	"guiliu/engine/internal/config"
+	"guiliu/engine/internal/ratelimit"
 )
 
-// Manager owns the job table, the concurrency gate and the shared HTTP client.
+// Manager owns the job table, the scheduler, the bandwidth budget and the
+// shared HTTP client.
 type Manager struct {
 	mu       sync.RWMutex
 	jobs     map[string]*Job
 	order    []string
-	sem      chan struct{}
+	sched    *scheduler
+	limiter  *ratelimit.Limiter
 	client   *http.Client
 	settings *config.Store
 	stateDir string
@@ -43,18 +46,40 @@ func NewManager(settings *config.Store, dataDir string) (*Manager, error) {
 	}
 	m := &Manager{
 		jobs:     make(map[string]*Job),
-		sem:      make(chan struct{}, settings.Get().MaxConcurrent),
+		sched:    newScheduler(settings.Get().MaxConcurrent),
+		limiter:  ratelimit.New(),
 		settings: settings,
 		stateDir: stateDir,
 		subs:     make(map[chan struct{}]struct{}),
 		stopCh:   make(chan struct{}),
 	}
 	m.client = m.newClient()
+	m.ApplySettings()
 	if err := m.load(); err != nil {
 		log.Printf("guiliu: loading saved jobs: %v", err)
 	}
 	go m.loop()
 	return m, nil
+}
+
+// ApplySettings pushes the parts of settings that affect live transfers (the
+// concurrency cap and the bandwidth ceiling) into the runtime.
+func (m *Manager) ApplySettings() {
+	s := m.settings.Get()
+	m.sched.setLimit(s.MaxConcurrent)
+	m.limiter.SetBytesPerSec(int64(s.SpeedLimitKBps) * 1024)
+}
+
+// normalizePriority accepts the three known labels and falls back to normal.
+func normalizePriority(p string) string {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case PriorityHigh:
+		return PriorityHigh
+	case PriorityLow:
+		return PriorityLow
+	default:
+		return PriorityNormal
+	}
 }
 
 func (m *Manager) newClient() *http.Client {
@@ -93,7 +118,7 @@ func (m *Manager) defaultConnections() int {
 }
 
 // Create validates a URL, registers a job and starts it.
-func (m *Manager) Create(rawURL, dir, fileName string, connections int) (JobView, error) {
+func (m *Manager) Create(rawURL, dir, fileName string, connections int, priority string) (JobView, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return JobView{}, errors.New("URL is required")
@@ -119,6 +144,7 @@ func (m *Manager) Create(rawURL, dir, fileName string, connections int) (JobView
 		dir = d
 	}
 	j := newJob(m, rawURL, dir, strings.TrimSpace(fileName), connections)
+	j.priority = normalizePriority(priority)
 
 	m.mu.Lock()
 	m.jobs[j.ID] = j
@@ -175,6 +201,22 @@ func (m *Manager) Pause(id string) error {
 		return errors.New("job not found")
 	}
 	return j.pause()
+}
+
+// SetPriority relabels a job. A job still waiting for a slot picks the new
+// ordering up on the next dispatch; a running job keeps its slot.
+func (m *Manager) SetPriority(id, priority string) (JobView, error) {
+	j, ok := m.job(id)
+	if !ok {
+		return JobView{}, errors.New("job not found")
+	}
+	j.mu.Lock()
+	j.priority = normalizePriority(priority)
+	j.updatedAt = time.Now()
+	j.mu.Unlock()
+	j.saveState()
+	m.notify()
+	return j.view(), nil
 }
 
 // Resume restarts a paused or failed job.
@@ -377,6 +419,7 @@ func jobFromPersisted(m *Manager, p *persistedJob) *Job {
 		lastModified:  p.LastModified,
 		contentType:   p.ContentType,
 		connections:   p.Connections,
+		priority:      normalizePriority(p.Priority),
 		status:        p.Status,
 		errMsg:        p.Error,
 		segments:      p.Segments,

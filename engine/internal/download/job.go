@@ -33,6 +33,7 @@ type Job struct {
 	lastModified  string
 	contentType   string
 	connections   int
+	priority      string
 	status        Status
 	errMsg        string
 	segments      []Segment
@@ -46,7 +47,10 @@ type Job struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
-	speed  *speedometer
+	// doneOnce makes closing done idempotent: a job may be abandoned while it
+	// waits for a slot, and the run loop must not close it a second time.
+	doneOnce sync.Once
+	speed    *speedometer
 
 	mgr *Manager
 }
@@ -59,6 +63,7 @@ func newJob(mgr *Manager, rawURL, dir, fileName string, connections int) *Job {
 		dir:         dir,
 		fileName:    fileName,
 		connections: connections,
+		priority:    PriorityNormal,
 		status:      StatusQueued,
 		createdAt:   now,
 		updatedAt:   now,
@@ -106,6 +111,7 @@ func (j *Job) view() JobView {
 		Downloaded:    dl,
 		Speed:         speed,
 		Connections:   j.connections,
+		Priority:      j.priority,
 		SupportsRange: j.supportsRange,
 		Status:        j.status,
 		Error:         j.errMsg,
@@ -142,7 +148,8 @@ func (j *Job) setStatus(s Status) {
 	j.mgr.notify()
 }
 
-// start launches the run loop. Callers must ensure the job is resumable.
+// start queues the job for the scheduler. Callers must ensure the job is
+// resumable; the actual run begins when a slot opens.
 func (j *Job) start() {
 	j.mu.Lock()
 	// done is non-nil while a run instance exists; only a paused or failed job
@@ -154,25 +161,37 @@ func (j *Job) start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	j.ctx, j.cancel = ctx, cancel
 	j.done = make(chan struct{})
+	j.doneOnce = sync.Once{}
 	j.status = StatusQueued
 	j.errMsg = ""
 	j.updatedAt = time.Now()
 	j.mu.Unlock()
 	j.mgr.notify()
-	go j.run()
+	j.mgr.sched.enqueue(j)
 }
 
-func (j *Job) run() {
-	defer close(j.done)
-	defer j.flush()
+// stopped reports whether the job was paused or cancelled before it got a slot.
+func (j *Job) stopped() bool {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	return j.ctx == nil || j.ctx.Err() != nil
+}
 
-	// The semaphore gates how many jobs hit the network at once.
-	select {
-	case j.mgr.sem <- struct{}{}:
-	case <-j.ctx.Done():
+// closeDone finishes the "run instance" exactly once, whether the job ran or
+// was dropped from the queue before it got a slot.
+func (j *Job) closeDone() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.done == nil {
 		return
 	}
-	defer func() { <-j.mgr.sem }()
+	j.doneOnce.Do(func() { close(j.done) })
+}
+
+// execute is the run body once the scheduler grants a concurrency slot.
+func (j *Job) execute() {
+	defer j.closeDone()
+	defer j.flush()
 
 	if err := j.prepare(); err != nil {
 		if j.ctx.Err() != nil {
@@ -535,10 +554,28 @@ func (j *Job) fetchInto(ctx context.Context, file *os.File, seg Segment, ranges 
 	}
 	w := &offsetWriter{file: file, off: seg.Start + donePtr.Load(), done: donePtr}
 
-	buf := bufPool.Get().(*[]byte)
-	defer bufPool.Put(buf)
-	if _, err := io.CopyBuffer(w, reader, *buf); err != nil {
-		return err
+	bufp := bufPool.Get().(*[]byte)
+	defer bufPool.Put(bufp)
+	buf := *bufp
+	for {
+		n, rerr := reader.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return werr
+			}
+			// Pace after writing so the limiter sees the bytes that actually
+			// moved. Every connection of every job shares one bucket, which is
+			// what makes the ceiling global instead of per-connection.
+			if lerr := j.mgr.limiter.Wait(ctx, n); lerr != nil {
+				return lerr
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return rerr
+		}
 	}
 	if seg.End >= 0 && donePtr.Load() < seg.Size() {
 		return io.ErrUnexpectedEOF
@@ -613,6 +650,9 @@ func (j *Job) pause() error {
 	if cancel != nil {
 		cancel()
 	}
+	// A job still waiting for a slot will never run; let the scheduler drop it
+	// and release done instead of sitting out the timeout below.
+	j.mgr.sched.kick()
 	if done != nil {
 		select {
 		case <-done:
@@ -656,6 +696,7 @@ func (j *Job) cancelJob() error {
 	if cancel != nil {
 		cancel()
 	}
+	j.mgr.sched.kick()
 	if done != nil {
 		select {
 		case <-done:

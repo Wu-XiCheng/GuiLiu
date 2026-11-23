@@ -216,7 +216,7 @@ func TestDownloadCompletes(t *testing.T) {
 	srv, rangeReqs := newRangeServer(t, payload, 0, true)
 	m, dlDir := newTestManager(t)
 
-	v, err := m.Create(srv.URL+"/file.bin", dlDir, "", 4)
+	v, err := m.Create(srv.URL+"/file.bin", dlDir, "", 4, "")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -247,7 +247,7 @@ func TestPauseAndResume(t *testing.T) {
 	srv, _ := newRangeServer(t, payload, 2*time.Millisecond, true)
 	m, dlDir := newTestManager(t)
 
-	v, err := m.Create(srv.URL+"/file.bin", dlDir, "", 4)
+	v, err := m.Create(srv.URL+"/file.bin", dlDir, "", 4, "")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -289,7 +289,7 @@ func TestFallsBackWhenServerIgnoresRange(t *testing.T) {
 	srv, _ := newRangeServer(t, payload, 0, false)
 	m, dlDir := newTestManager(t)
 
-	v, err := m.Create(srv.URL+"/file.bin", dlDir, "", 4)
+	v, err := m.Create(srv.URL+"/file.bin", dlDir, "", 4, "")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -308,7 +308,7 @@ func TestFallsBackWhenServerIgnoresRange(t *testing.T) {
 
 func TestRejectsNonHTTPURL(t *testing.T) {
 	m, dlDir := newTestManager(t)
-	if _, err := m.Create("file:///etc/passwd", dlDir, "", 4); err == nil {
+	if _, err := m.Create("file:///etc/passwd", dlDir, "", 4, ""); err == nil {
 		t.Fatal("expected file:// URL to be rejected")
 	}
 }

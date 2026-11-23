@@ -21,6 +21,8 @@ type Settings struct {
 	AutoOpenFolder bool `json:"autoOpenFolder"`
 	// Proxy is an optional http(s) proxy URL; empty means "use environment".
 	Proxy string `json:"proxy"`
+	// SpeedLimitKBps caps the whole app in KiB/s; 0 means unlimited.
+	SpeedLimitKBps int `json:"speedLimitKBps"`
 }
 
 // Store guards the settings file.
@@ -115,6 +117,12 @@ func (s *Store) sanitize() {
 	}
 	if s.cur.MaxConcurrent > 8 {
 		s.cur.MaxConcurrent = 8
+	}
+	if s.cur.SpeedLimitKBps < 0 {
+		s.cur.SpeedLimitKBps = 0
+	}
+	if s.cur.SpeedLimitKBps > 10_000_000 {
+		s.cur.SpeedLimitKBps = 10_000_000
 	}
 }
 

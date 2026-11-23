@@ -32,6 +32,7 @@ func (j *Job) persistedLocked() persistedJob {
 		Path:          j.path,
 		Dir:           j.dir,
 		TotalSize:     j.totalSize,
+		Priority:      j.priority,
 		SupportsRange: j.supportsRange,
 		ETag:          j.etag,
 		LastModified:  j.lastModified,

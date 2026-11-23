@@ -27,11 +27,27 @@ type Server struct {
 
 	srv *http.Server
 	ln  net.Listener
+
+	// ingest carries links posted by the browser extension to the SSE stream.
+	ingest    chan string
+	ingestSrv *http.Server
+	ingestLn  net.Listener
 }
+
+// IngestPort is where the browser extension posts links. It is fixed because an
+// extension cannot read the random API port.
+const IngestPort = 17890
 
 // New creates the API server. token authenticates every request.
 func New(mgr *download.Manager, settings *config.Store, token, version string, onShutdown func()) *Server {
-	return &Server{mgr: mgr, settings: settings, token: token, version: version, onShutdown: onShutdown}
+	return &Server{
+		mgr:      mgr,
+		settings: settings,
+		token:    token,
+		version:  version,
+		onShutdown: onShutdown,
+		ingest:   make(chan string, 16),
+	}
 }
 
 // Start listens on a random loopback port and returns it.
@@ -55,12 +71,93 @@ func (s *Server) Start() (int, error) {
 
 // Stop shuts the listener down gracefully.
 func (s *Server) Stop() {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if s.ingestSrv != nil {
+		_ = s.ingestSrv.Shutdown(ctx)
+	}
 	if s.srv == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
 	_ = s.srv.Shutdown(ctx)
+}
+
+// StartIngest listens on the fixed extension port. A port already in use is a
+// normal condition (the browser dialog already handles links), so callers may
+// log the error and carry on.
+func (s *Server) StartIngest(port int) error {
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return err
+	}
+	s.ingestLn = ln
+	s.ingestSrv = &http.Server{
+		Handler:           s.ingestRoutes(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		if err := s.ingestSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("guiliu: ingest server: %v", err)
+		}
+	}()
+	return nil
+}
+
+// ingestRoutes is a separate mux on purpose: this listener takes no token, so
+// it must expose nothing but the ingest endpoint.
+func (s *Server) ingestRoutes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ingest", s.ingestLink)
+	mux.HandleFunc("/ingest/health", s.ingestHealth)
+	return mux
+}
+
+func (s *Server) ingestHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"app": "guiliu", "version": s.version})
+}
+
+func (s *Server) ingestLink(w http.ResponseWriter, r *http.Request) {
+	// The extension cannot know the API token, so the origin check is the gate
+	// that keeps arbitrary web pages from queueing downloads: a page always
+	// sends its own origin, an extension sends chrome-extension://<id>.
+	origin := r.Header.Get("Origin")
+	if origin != "" && !strings.HasPrefix(origin, "chrome-extension://") && !strings.HasPrefix(origin, "moz-extension://") {
+		writeErr(w, http.StatusForbidden, "only browser extensions may post links")
+		return
+	}
+	if origin != "" {
+		h := w.Header()
+		h.Set("Access-Control-Allow-Origin", origin)
+		h.Set("Access-Control-Allow-Headers", "Content-Type")
+		h.Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+		h.Set("Access-Control-Max-Age", "600")
+	}
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "use POST")
+		return
+	}
+	var in struct {
+		URL string `json:"url"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	link := strings.TrimSpace(in.URL)
+	if !strings.HasPrefix(link, "http://") && !strings.HasPrefix(link, "https://") {
+		writeErr(w, http.StatusBadRequest, "only http(s) links are accepted")
+		return
+	}
+	select {
+	case s.ingest <- link:
+		w.WriteHeader(http.StatusAccepted)
+	default:
+		writeErr(w, http.StatusTooManyRequests, "the app is busy; try again in a moment")
+	}
 }
 
 func (s *Server) routes() http.Handler {
@@ -73,6 +170,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/jobs/{id}", s.getJob)
 	mux.HandleFunc("DELETE /api/jobs/{id}", s.removeJob)
 	mux.HandleFunc("POST /api/jobs/{id}/{action}", s.jobAction)
+	mux.HandleFunc("PUT /api/jobs/{id}/priority", s.setPriority)
 	mux.HandleFunc("POST /api/probe", s.probe)
 	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("POST /api/shutdown", s.shutdown)
@@ -141,6 +239,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// The concurrency cap and the bandwidth ceiling take effect immediately.
+	s.mgr.ApplySettings()
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -153,6 +253,7 @@ type createJobReq struct {
 	Dir         string `json:"dir"`
 	FileName    string `json:"fileName"`
 	Connections int    `json:"connections"`
+	Priority    string `json:"priority"`
 }
 
 func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
@@ -161,12 +262,30 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	view, err := s.mgr.Create(in.URL, in.Dir, in.FileName, in.Connections)
+	view, err := s.mgr.Create(in.URL, in.Dir, in.FileName, in.Connections, in.Priority)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusCreated, view)
+}
+
+type priorityReq struct {
+	Priority string `json:"priority"`
+}
+
+func (s *Server) setPriority(w http.ResponseWriter, r *http.Request) {
+	var in priorityReq
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	view, err := s.mgr.SetPriority(r.PathValue("id"), in.Priority)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
@@ -272,6 +391,15 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			if !send() {
 				return
 			}
+		case link := <-s.ingest:
+			data, err := json.Marshal(map[string]string{"url": link})
+			if err != nil {
+				continue
+			}
+			if _, err := fmt.Fprintf(w, "event: ingest\ndata: %s\n\n", data); err != nil {
+				return
+			}
+			fl.Flush()
 		case <-hb.C:
 			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
 				return
