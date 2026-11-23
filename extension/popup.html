@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>交给归流</title>
+    <style>
+      :root {
+        color-scheme: light;
+      }
+      body {
+        width: 260px;
+        margin: 0;
+        padding: 14px;
+        background: #fcfaf7;
+        color: #423d38;
+        font: 13px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif;
+      }
+      h1 {
+        margin: 0 0 2px;
+        font-size: 13.5px;
+      }
+      p {
+        margin: 0 0 12px;
+        color: #797067;
+        font-size: 11.5px;
+      }
+      button {
+        width: 100%;
+        height: 32px;
+        border: 0;
+        border-radius: 6px;
+        background: #fe6e00;
+        color: #fff;
+        font: 600 12.5px inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #e06200;
+      }
+      .state {
+        margin-top: 9px;
+        min-height: 15px;
+        font-size: 11.5px;
+        color: #797067;
+      }
+      .state.bad {
+        color: #fb2c36;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>交给归流</h1>
+    <p>右键链接或媒体，或直接把当前页地址送过去。</p>
+    <button id="send" type="button">发送当前页地址</button>
+    <div class="state" id="state"></div>
+    <script src="popup.js"></script>
+  </body>
+</html>

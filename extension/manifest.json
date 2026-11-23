@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "归流下载器",
+  "short_name": "归流",
+  "description": "把浏览器里的链接交给归流下载器接管。",
+  "version": "0.5.0",
+  "minimum_chrome_version": "110",
+  "permissions": ["contextMenus", "activeTab"],
+  "host_permissions": ["http://127.0.0.1:17890/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "交给归流下载",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "32": "icon32.png",
+      "128": "icon128.png"
+    }
+  },
+  "icons": {
+    "32": "icon32.png",
+    "128": "icon128.png"
+  }
+}
