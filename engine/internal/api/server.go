@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"guiliu/engine/internal/config"
@@ -32,6 +33,11 @@ type Server struct {
 	ingest    chan string
 	ingestSrv *http.Server
 	ingestLn  net.Listener
+	// ingestErr records why the fixed extension port is not ours. A second
+	// Guiliu instance (or a leftover engine) holding it used to fail silently:
+	// the extension then posts to an engine no UI is listening to.
+	mu        sync.Mutex
+	ingestErr error
 }
 
 // IngestPort is where the browser extension posts links. It is fixed because an
@@ -88,8 +94,14 @@ func (s *Server) Stop() {
 func (s *Server) StartIngest(port int) error {
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
+		s.mu.Lock()
+		s.ingestErr = err
+		s.mu.Unlock()
 		return err
 	}
+	s.mu.Lock()
+	s.ingestErr = nil
+	s.mu.Unlock()
 	s.ingestLn = ln
 	s.ingestSrv = &http.Server{
 		Handler:           s.ingestRoutes(),
@@ -128,9 +140,13 @@ func (s *Server) ingestLink(w http.ResponseWriter, r *http.Request) {
 	if origin != "" {
 		h := w.Header()
 		h.Set("Access-Control-Allow-Origin", origin)
+		h.Add("Vary", "Origin")
 		h.Set("Access-Control-Allow-Headers", "Content-Type")
 		h.Set("Access-Control-Allow-Methods", "POST, OPTIONS")
 		h.Set("Access-Control-Max-Age", "600")
+		// An extension page is a secure context, so Chrome sends a Private
+		// Network Access preflight before it will talk to 127.0.0.1.
+		h.Set("Access-Control-Allow-Private-Network", "true")
 	}
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
@@ -221,7 +237,14 @@ func allowedOrigin(origin string) bool {
 }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": s.version})
+	s.mu.Lock()
+	ingestErr := s.ingestErr
+	s.mu.Unlock()
+	body := map[string]any{"ok": true, "version": s.version, "ingestPort": IngestPort, "ingestReady": ingestErr == nil}
+	if ingestErr != nil {
+		body["ingestError"] = ingestErr.Error()
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, _ *http.Request) {

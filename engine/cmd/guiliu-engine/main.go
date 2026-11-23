@@ -71,7 +71,7 @@ func main() {
 	// The extension port is optional: another instance may already hold it, and
 	// the app works fine without it (clipboard watching covers the same need).
 	if err := srv.StartIngest(api.IngestPort); err != nil {
-		log.Printf("guiliu: ingest port %d unavailable: %v", api.IngestPort, err)
+		log.Printf("guiliu: ingest port %d is taken, browser hand-off disabled for this instance: %v", api.IngestPort, err)
 	}
 
 	// The handshake line is the only thing written to stdout; logs go to stderr.
