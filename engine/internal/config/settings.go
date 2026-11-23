@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -23,7 +24,24 @@ type Settings struct {
 	Proxy string `json:"proxy"`
 	// SpeedLimitKBps caps the whole app in KiB/s; 0 means unlimited.
 	SpeedLimitKBps int `json:"speedLimitKBps"`
+	// CategoriesEnabled files each download into a per-kind subdirectory.
+	CategoriesEnabled bool `json:"categoriesEnabled"`
+	// CategoryDirs maps a kind ("video", "audio", …) to its folder name.
+	CategoryDirs map[string]string `json:"categoryDirs"`
+	// SiteLimits caps individual hosts in KiB/s on top of the global ceiling.
+	SiteLimits []SiteLimit `json:"siteLimits"`
+	// AfterAllDone is what to do once the last task finishes: "", "shutdown" or "sleep".
+	AfterAllDone string `json:"afterAllDone"`
 }
+
+// SiteLimit is a per-host bandwidth ceiling.
+type SiteLimit struct {
+	Host string `json:"host"`
+	KBps int    `json:"kbps"`
+}
+
+// CategoryKinds lists the folders a download can be filed into.
+var CategoryKinds = []string{"video", "audio", "image", "document", "archive", "program", "other"}
 
 // Store guards the settings file.
 type Store struct {
@@ -39,11 +57,26 @@ func Defaults() Settings {
 		home = "."
 	}
 	return Settings{
-		DownloadDir:    filepath.Join(home, "Downloads", "GuiLiu"),
-		Connections:    8,
-		MaxConcurrent:  2,
-		AutoOpenFolder: false,
-		Proxy:          "",
+		DownloadDir:       filepath.Join(home, "Downloads", "GuiLiu"),
+		Connections:       8,
+		MaxConcurrent:     2,
+		AutoOpenFolder:    false,
+		Proxy:             "",
+		CategoriesEnabled: false,
+		CategoryDirs:      defaultCategoryDirs(),
+		AfterAllDone:      "",
+	}
+}
+
+func defaultCategoryDirs() map[string]string {
+	return map[string]string{
+		"video":    "视频",
+		"audio":    "音频",
+		"image":    "图片",
+		"document": "文档",
+		"archive":  "压缩包",
+		"program":  "程序",
+		"other":    "其他",
 	}
 }
 
@@ -123,6 +156,38 @@ func (s *Store) sanitize() {
 	}
 	if s.cur.SpeedLimitKBps > 10_000_000 {
 		s.cur.SpeedLimitKBps = 10_000_000
+	}
+	if s.cur.CategoryDirs == nil {
+		s.cur.CategoryDirs = defaultCategoryDirs()
+	}
+	for _, kind := range CategoryKinds {
+		name := strings.TrimSpace(s.cur.CategoryDirs[kind])
+		// A folder name must stay a single path element under the download dir.
+		name = strings.Trim(name, `\/`)
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			name = defaultCategoryDirs()[kind]
+		}
+		s.cur.CategoryDirs[kind] = name
+	}
+	limits := s.cur.SiteLimits[:0]
+	for _, l := range s.cur.SiteLimits {
+		host := strings.ToLower(strings.TrimSpace(l.Host))
+		if host == "" {
+			continue
+		}
+		if l.KBps < 0 {
+			l.KBps = 0
+		}
+		if l.KBps > 10_000_000 {
+			l.KBps = 10_000_000
+		}
+		limits = append(limits, SiteLimit{Host: host, KBps: l.KBps})
+	}
+	s.cur.SiteLimits = limits
+	switch s.cur.AfterAllDone {
+	case "shutdown", "sleep":
+	default:
+		s.cur.AfterAllDone = ""
 	}
 }
 

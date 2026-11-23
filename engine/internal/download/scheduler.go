@@ -62,6 +62,11 @@ func (s *scheduler) dispatch() {
 			if ra != rb {
 				return ra < rb
 			}
+			// The user can drag rows in the downloads list; that order wins over
+			// creation time, which is only the tie-breaker.
+			if qa, qb := s.waiting[a].queueSeq.Load(), s.waiting[b].queueSeq.Load(); qa != qb {
+				return qa < qb
+			}
 			return s.waiting[a].createdAt.Before(s.waiting[b].createdAt)
 		})
 		j := s.waiting[0]

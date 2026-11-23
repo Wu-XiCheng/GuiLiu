@@ -25,7 +25,7 @@ func fileNameFromURL(rawURL string) string {
 }
 
 // parseContentDisposition extracts a filename from a Content-Disposition header.
-// RFC 5987 form (filename*=UTF-8''...) wins over the plain filename parameter.
+// RFC 5987 form (filename*=UTF-8”...) wins over the plain filename parameter.
 func parseContentDisposition(v string) (string, bool) {
 	if v == "" {
 		return "", false

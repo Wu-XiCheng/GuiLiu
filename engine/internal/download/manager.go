@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"guiliu/engine/internal/config"
@@ -34,6 +35,19 @@ type Manager struct {
 	subsMu sync.Mutex
 	subs   map[chan struct{}]struct{}
 
+	// queueSeq hands out monotonically increasing queue positions.
+	queueSeq atomic.Int64
+
+	// siteLimiters caches one limiter per configured host.
+	siteMu       sync.Mutex
+	siteLimiters map[string]*ratelimit.Limiter
+
+	// power holds the pending shutdown/sleep after the last task finishes.
+	powerMu     sync.Mutex
+	powerTimer  *time.Timer
+	powerAction string
+	powerAt     time.Time
+
 	stopOnce sync.Once
 	stopCh   chan struct{}
 }
@@ -45,13 +59,14 @@ func NewManager(settings *config.Store, dataDir string) (*Manager, error) {
 		return nil, err
 	}
 	m := &Manager{
-		jobs:     make(map[string]*Job),
-		sched:    newScheduler(settings.Get().MaxConcurrent),
-		limiter:  ratelimit.New(),
-		settings: settings,
-		stateDir: stateDir,
-		subs:     make(map[chan struct{}]struct{}),
-		stopCh:   make(chan struct{}),
+		jobs:         make(map[string]*Job),
+		sched:        newScheduler(settings.Get().MaxConcurrent),
+		limiter:      ratelimit.New(),
+		siteLimiters: make(map[string]*ratelimit.Limiter),
+		settings:     settings,
+		stateDir:     stateDir,
+		subs:         make(map[chan struct{}]struct{}),
+		stopCh:       make(chan struct{}),
 	}
 	m.client = m.newClient()
 	m.ApplySettings()
@@ -68,6 +83,61 @@ func (m *Manager) ApplySettings() {
 	s := m.settings.Get()
 	m.sched.setLimit(s.MaxConcurrent)
 	m.limiter.SetBytesPerSec(int64(s.SpeedLimitKBps) * 1024)
+	m.rebuildSiteLimiters(s.SiteLimits)
+	if s.AfterAllDone == "" {
+		m.CancelPower()
+	}
+}
+
+// rebuildSiteLimiters replaces the per-host buckets. Only hosts with a positive
+// ceiling get one; everything else stays under the global bucket alone.
+func (m *Manager) rebuildSiteLimiters(limits []config.SiteLimit) {
+	next := make(map[string]*ratelimit.Limiter, len(limits))
+	for _, l := range limits {
+		if l.KBps <= 0 {
+			continue
+		}
+		lim := ratelimit.New()
+		lim.SetBytesPerSec(int64(l.KBps) * 1024)
+		next[l.Host] = lim
+	}
+	m.siteMu.Lock()
+	m.siteLimiters = next
+	m.siteMu.Unlock()
+}
+
+// siteLimiter returns the bucket for the URL's host, or nil when the host has
+// no ceiling of its own. A configured "example.com" also covers subdomains.
+func (m *Manager) siteLimiter(rawURL string) *ratelimit.Limiter {
+	u, err := neturl.Parse(rawURL)
+	if err != nil {
+		return nil
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return nil
+	}
+	m.siteMu.Lock()
+	defer m.siteMu.Unlock()
+	if lim, ok := m.siteLimiters[host]; ok {
+		return lim
+	}
+	for pattern, lim := range m.siteLimiters {
+		if strings.HasSuffix(host, "."+pattern) {
+			return lim
+		}
+	}
+	return nil
+}
+
+// nextQueueSeq returns the next position in the queue.
+func (m *Manager) nextQueueSeq() int64 {
+	return m.queueSeq.Add(1)
+}
+
+// samePath reports whether two directory strings name the same place.
+func samePath(a, b string) bool {
+	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 // normalizePriority accepts the three known labels and falls back to normal.
@@ -136,15 +206,25 @@ func (m *Manager) Create(rawURL, dir, fileName string, connections int, priority
 	if connections > 32 {
 		connections = 32
 	}
-	if dir == "" {
+	// A caller echoing the default folder still means "use the default rules",
+	// so category subfolders keep applying; any other explicit dir wins.
+	explicitDir := strings.TrimSpace(dir) != ""
+	if !explicitDir {
 		d, derr := m.settings.DownloadDir()
 		if derr != nil {
 			return JobView{}, derr
 		}
 		dir = d
+	} else {
+		if d, derr := m.settings.DownloadDir(); derr == nil && samePath(dir, d) {
+			explicitDir = false
+			dir = d
+		}
 	}
 	j := newJob(m, rawURL, dir, strings.TrimSpace(fileName), connections)
+	j.dirAuto = !explicitDir
 	j.priority = normalizePriority(priority)
+	j.queueSeq.Store(m.nextQueueSeq())
 
 	m.mu.Lock()
 	m.jobs[j.ID] = j
@@ -173,6 +253,8 @@ func (m *Manager) List() []JobView {
 	for _, j := range jobs {
 		out = append(out, j.view())
 	}
+	// The list mirrors the queue itself, so a manual reorder is visible.
+	sort.SliceStable(out, func(i, k int) bool { return out[i].QueueSeq < out[k].QueueSeq })
 	return out
 }
 
@@ -226,6 +308,47 @@ func (m *Manager) Resume(id string) error {
 		return errors.New("job not found")
 	}
 	return j.resume()
+}
+
+// SetOrder rewrites queue positions from a user-supplied id order. Ids that are
+// unknown are ignored; jobs missing from the list keep their relative spots
+// after the listed ones.
+func (m *Manager) SetOrder(ids []string) error {
+	m.mu.RLock()
+	existing := make(map[string]*Job, len(m.jobs))
+	for id, j := range m.jobs {
+		existing[id] = j
+	}
+	m.mu.RUnlock()
+
+	seen := make(map[string]bool, len(ids))
+	seq := int64(0)
+	for _, id := range ids {
+		j, ok := existing[id]
+		if !ok || seen[id] {
+			continue
+		}
+		seen[id] = true
+		seq++
+		j.queueSeq.Store(seq)
+	}
+	for id, j := range existing {
+		if seen[id] {
+			continue
+		}
+		seq++
+		j.queueSeq.Store(seq)
+		j.saveState()
+	}
+	for _, id := range ids {
+		if j, ok := existing[id]; ok && seen[id] {
+			j.saveState()
+		}
+	}
+	m.queueSeq.Store(seq)
+	m.sched.kick()
+	m.notify()
+	return nil
 }
 
 // Cancel stops a job and removes its partial file.
@@ -413,6 +536,8 @@ func jobFromPersisted(m *Manager, p *persistedJob) *Job {
 		fileName:      p.FileName,
 		path:          p.Path,
 		dir:           p.Dir,
+		dirAuto:       p.DirAuto,
+		dirSorted:     p.DirSorted,
 		totalSize:     p.TotalSize,
 		supportsRange: p.SupportsRange,
 		etag:          p.ETag,
@@ -432,6 +557,7 @@ func jobFromPersisted(m *Manager, p *persistedJob) *Job {
 	if j.connections < 1 {
 		j.connections = 1
 	}
+	j.queueSeq.Store(p.QueueSeq)
 	// A job that was mid-flight when the process died is resumable, not broken.
 	switch j.status {
 	case StatusDownloading, StatusQueued:

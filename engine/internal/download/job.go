@@ -22,11 +22,16 @@ type Job struct {
 	ID  string
 	URL string
 
-	mu            sync.RWMutex
-	finalURL      string
-	fileName      string
-	path          string
-	dir           string
+	mu       sync.RWMutex
+	finalURL string
+	fileName string
+	path     string
+	dir      string
+	// dirAuto means the destination directory came from settings, so the
+	// category rule may pick a subfolder for it. dirSorted makes that happen
+	// once: a re-prepare after a changed remote file must not nest folders.
+	dirAuto       bool
+	dirSorted     bool
 	totalSize     int64
 	supportsRange bool
 	etag          string
@@ -34,12 +39,15 @@ type Job struct {
 	contentType   string
 	connections   int
 	priority      string
-	status        Status
-	errMsg        string
-	segments      []Segment
-	createdAt     time.Time
-	updatedAt     time.Time
-	completedAt   *time.Time
+	// queueSeq is the user-visible queue position; lower runs first. It is
+	// atomic because the scheduler reads it without taking the job lock.
+	queueSeq    atomic.Int64
+	status      Status
+	errMsg      string
+	segments    []Segment
+	createdAt   time.Time
+	updatedAt   time.Time
+	completedAt *time.Time
 
 	segDone []*atomic.Int64
 	saveMu  sync.Mutex
@@ -61,6 +69,7 @@ func newJob(mgr *Manager, rawURL, dir, fileName string, connections int) *Job {
 		ID:          newID(),
 		URL:         rawURL,
 		dir:         dir,
+		dirAuto:     dir == "",
 		fileName:    fileName,
 		connections: connections,
 		priority:    PriorityNormal,
@@ -112,6 +121,7 @@ func (j *Job) view() JobView {
 		Speed:         speed,
 		Connections:   j.connections,
 		Priority:      j.priority,
+		QueueSeq:      j.queueSeq.Load(),
 		SupportsRange: j.supportsRange,
 		Status:        j.status,
 		Error:         j.errMsg,
@@ -376,14 +386,23 @@ func (j *Job) prepare() error {
 			}
 			dir = d
 		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
 		name := j.fileName
 		if name == "" {
 			name = p.FileName
 		}
-		path := uniquePath(dir, sanitizeFileName(name))
+		name = sanitizeFileName(name)
+		// File the download into its category folder once, and only when the
+		// user did not choose the directory in the new-task dialog.
+		if j.dirAuto && !j.dirSorted {
+			j.dirSorted = true
+			if sub := j.mgr.categorySubdir(name); sub != "" {
+				dir = filepath.Join(dir, sub)
+			}
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		path := uniquePath(dir, name)
 		j.path = path
 		j.dir = dir
 		j.fileName = filepath.Base(path)
@@ -565,9 +584,16 @@ func (j *Job) fetchInto(ctx context.Context, file *os.File, seg Segment, ranges 
 			}
 			// Pace after writing so the limiter sees the bytes that actually
 			// moved. Every connection of every job shares one bucket, which is
-			// what makes the ceiling global instead of per-connection.
+			// what makes the ceiling global instead of per-connection. A host
+			// with its own ceiling waits a second time, so the two limits
+			// compose instead of overriding each other.
 			if lerr := j.mgr.limiter.Wait(ctx, n); lerr != nil {
 				return lerr
+			}
+			if site := j.mgr.siteLimiter(rawURL); site != nil {
+				if lerr := site.Wait(ctx, n); lerr != nil {
+					return lerr
+				}
 			}
 		}
 		if rerr == io.EOF {
@@ -625,6 +651,7 @@ func (j *Job) finish() {
 		}
 	}
 	j.mgr.notify()
+	j.mgr.checkAllDone()
 }
 
 func (j *Job) fail(err error) {

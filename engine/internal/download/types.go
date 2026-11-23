@@ -59,6 +59,7 @@ type JobView struct {
 	Speed         int64      `json:"speed"`
 	Connections   int        `json:"connections"`
 	Priority      string     `json:"priority"`
+	QueueSeq      int64      `json:"queueSeq"`
 	SupportsRange bool       `json:"supportsRange"`
 	Status        Status     `json:"status"`
 	Error         string     `json:"error,omitempty"`
@@ -99,6 +100,9 @@ type persistedJob struct {
 	ContentType   string     `json:"contentType,omitempty"`
 	Connections   int        `json:"connections"`
 	Priority      string     `json:"priority,omitempty"`
+	QueueSeq      int64      `json:"queueSeq,omitempty"`
+	DirAuto       bool       `json:"dirAuto,omitempty"`
+	DirSorted     bool       `json:"dirSorted,omitempty"`
 	Status        Status     `json:"status"`
 	Error         string     `json:"error,omitempty"`
 	Segments      []Segment  `json:"segments"`
@@ -106,5 +110,3 @@ type persistedJob struct {
 	UpdatedAt     time.Time  `json:"updatedAt"`
 	CompletedAt   *time.Time `json:"completedAt,omitempty"`
 }
-
-

@@ -47,12 +47,12 @@ const IngestPort = 17890
 // New creates the API server. token authenticates every request.
 func New(mgr *download.Manager, settings *config.Store, token, version string, onShutdown func()) *Server {
 	return &Server{
-		mgr:      mgr,
-		settings: settings,
-		token:    token,
-		version:  version,
+		mgr:        mgr,
+		settings:   settings,
+		token:      token,
+		version:    version,
 		onShutdown: onShutdown,
-		ingest:   make(chan string, 16),
+		ingest:     make(chan string, 16),
 	}
 }
 
@@ -187,8 +187,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/jobs/{id}", s.removeJob)
 	mux.HandleFunc("POST /api/jobs/{id}/{action}", s.jobAction)
 	mux.HandleFunc("PUT /api/jobs/{id}/priority", s.setPriority)
+	mux.HandleFunc("PUT /api/jobs/order", s.setOrder)
 	mux.HandleFunc("POST /api/probe", s.probe)
 	mux.HandleFunc("GET /api/events", s.events)
+	mux.HandleFunc("POST /api/power/cancel", s.cancelPower)
 	mux.HandleFunc("POST /api/shutdown", s.shutdown)
 	return s.withAuth(mux)
 }
@@ -311,6 +313,29 @@ func (s *Server) setPriority(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, view)
 }
 
+func (s *Server) setOrder(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.mgr.SetOrder(in.IDs); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.mgr.List())
+}
+
+func (s *Server) cancelPower(w http.ResponseWriter, _ *http.Request) {
+	if !s.mgr.CancelPower() {
+		writeErr(w, http.StatusConflict, "nothing is scheduled")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.mgr.PowerState())
+}
+
 func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
 	view, ok := s.mgr.Get(r.PathValue("id"))
 	if !ok {
@@ -395,6 +420,13 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := fmt.Fprintf(w, "event: jobs\ndata: %s\n\n", data); err != nil {
 			return false
+		}
+		// The pending shutdown/sleep travels with every snapshot: it is tiny,
+		// and resending it keeps late-joining windows correct without state.
+		if pw, err := json.Marshal(s.mgr.PowerState()); err == nil {
+			if _, err := fmt.Fprintf(w, "event: power\ndata: %s\n\n", pw); err != nil {
+				return false
+			}
 		}
 		fl.Flush()
 		return true
