@@ -113,10 +113,52 @@ fn spawn_engine(app: &tauri::AppHandle) -> Result<(EngineInfo, Child), String> {
     Ok((EngineInfo { port, token }, child))
 }
 
+/// Windows still paints a one-pixel frame around a frameless window, and with a
+/// light theme that frame is near-white — a bright hairline sitting on top of
+/// our dark title bar. Repaint it in the title bar colour so the shell reads as
+/// one piece. Unsupported on older Windows, where the call simply fails.
+#[cfg(windows)]
+fn paint_window_frame(window: &tauri::WebviewWindow) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut core::ffi::c_void,
+            attr: u32,
+            value: *const core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    // The window edge follows the caption colour, not the border colour, on
+    // Windows 11 — so set both. COLORREF is 0x00BBGGRR; this is #1F1C1A as the
+    // title bar actually renders over the page background.
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_CAPTION_COLOR: u32 = 35;
+    const FRAME: u32 = 0x001A_1C1F;
+
+    if let Ok(hwnd) = window.hwnd() {
+        let raw = hwnd.0 as *mut core::ffi::c_void;
+        unsafe {
+            for attr in [DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR] {
+                let _ = DwmSetWindowAttribute(
+                    raw,
+                    attr,
+                    &FRAME as *const u32 as *const core::ffi::c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+        }
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                paint_window_frame(&window);
+            }
             let handle = app.handle().clone();
             let (info, child) = spawn_engine(&handle)
                 .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
