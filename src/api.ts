@@ -51,6 +51,7 @@ export const api = {
   resume: (id: string) => request<JobView>(`/api/jobs/${id}/resume`, { method: "POST" }),
   cancel: (id: string) => request<JobView>(`/api/jobs/${id}/cancel`, { method: "POST" }),
   reveal: (id: string) => request<JobView>(`/api/jobs/${id}/reveal`, { method: "POST" }),
+  open: (id: string) => request<JobView>(`/api/jobs/${id}/open`, { method: "POST" }),
   remove: (id: string) => request<void>(`/api/jobs/${id}`, { method: "DELETE" }),
   getSettings: () => request<Settings>("/api/settings"),
   putSettings: (s: Settings) =>

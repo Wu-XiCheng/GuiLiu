@@ -27,6 +27,19 @@ export function formatSpeed(n: number): string {
   return n > 0 ? `${formatBytes(n)}/s` : "—";
 }
 
+/** "2:05" style remaining time; empty when it cannot be estimated. */
+function formatEta(remaining: number, speed: number): string {
+  if (speed <= 0 || remaining <= 0) return "";
+  const seconds = Math.round(remaining / speed);
+  if (seconds < 1) return "即将完成";
+  if (seconds < 60) return `约剩 ${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `约剩 ${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest > 0 ? `约剩 ${hours} 小时 ${rest} 分` : `约剩 ${hours} 小时`;
+}
+
 /** Actions still offered for a job in the given state. */
 function actionsFor(status: JobStatus): Array<{ action: string; label: string; danger?: boolean }> {
   switch (status) {
@@ -48,6 +61,7 @@ function actionsFor(status: JobStatus): Array<{ action: string; label: string; d
       ];
     case "completed":
       return [
+        { action: "open", label: "打开" },
         { action: "reveal", label: "打开位置" },
         { action: "remove", label: "移除记录", danger: true },
       ];
@@ -60,6 +74,7 @@ class JobRow {
   readonly el: HTMLDivElement;
   private readonly name: HTMLElement;
   private readonly status: HTMLElement;
+  private readonly statusText: HTMLElement;
   private readonly size: HTMLElement;
   private readonly speed: HTMLElement;
   private readonly conns: HTMLElement;
@@ -68,6 +83,7 @@ class JobRow {
   private readonly segmentBars: HTMLElement[] = [];
   private readonly actions: HTMLElement;
   private readonly error: HTMLElement;
+  private readonly eta: HTMLElement;
   private lastStatus: JobStatus | null = null;
   private lastSegmentCount = 0;
 
@@ -76,21 +92,25 @@ class JobRow {
     this.el.className = "job";
     this.el.dataset.id = job.id;
     this.el.innerHTML = `
-      <div class="job-head">
-        <span class="job-name"></span>
-        <span class="job-status"></span>
+      <div class="job-main">
+        <div class="job-head">
+          <span class="job-name"></span>
+          <span class="job-status"><span class="job-status-text"></span></span>
+        </div>
+        <div class="job-meta">
+          <span class="size"></span>
+          <span class="speed"></span>
+          <span class="conns"></span>
+          <span class="eta"></span>
+        </div>
+        <div class="track"><div class="track-fill"></div></div>
+        <div class="segments"></div>
+        <div class="job-error" hidden></div>
       </div>
-      <div class="job-meta">
-        <span class="size"></span>
-        <span class="speed"></span>
-        <span class="conns"></span>
-      </div>
-      <div class="track"><div class="track-fill"></div></div>
-      <div class="segments"></div>
-      <div class="job-error" hidden></div>
       <div class="job-actions"></div>`;
     this.name = this.el.querySelector(".job-name") as HTMLElement;
     this.status = this.el.querySelector(".job-status") as HTMLElement;
+    this.statusText = this.el.querySelector(".job-status-text") as HTMLElement;
     this.size = this.el.querySelector(".size") as HTMLElement;
     this.speed = this.el.querySelector(".speed") as HTMLElement;
     this.conns = this.el.querySelector(".conns") as HTMLElement;
@@ -98,20 +118,26 @@ class JobRow {
     this.segments = this.el.querySelector(".segments") as HTMLElement;
     this.actions = this.el.querySelector(".job-actions") as HTMLElement;
     this.error = this.el.querySelector(".job-error") as HTMLElement;
+    this.eta = this.el.querySelector(".eta") as HTMLElement;
   }
 
   update(job: JobView): void {
+    this.el.dataset.status = job.status;
     this.name.textContent = job.fileName || "解析中…";
     this.name.title = job.path || job.url;
 
-    this.status.textContent = STATUS_TEXT[job.status];
     this.status.dataset.status = job.status;
+    this.statusText.textContent = STATUS_TEXT[job.status];
 
     const total = job.totalSize > 0 ? formatBytes(job.totalSize) : "未知大小";
     this.size.textContent = `${formatBytes(job.downloaded)} / ${total}`;
     this.speed.textContent = job.status === "downloading" ? formatSpeed(job.speed) : "";
     this.conns.textContent =
       job.supportsRange && job.connections > 1 ? `${job.connections} 连接` : "";
+    this.eta.textContent =
+      job.status === "downloading"
+        ? formatEta(job.totalSize - job.downloaded, job.speed)
+        : "";
 
     const pct =
       job.totalSize > 0
@@ -148,6 +174,7 @@ class JobRow {
 
   private renderSegments(job: JobView): void {
     const multi = job.segments.length > 1 && job.status !== "completed";
+    this.el.classList.toggle("has-segments", multi);
     if (!multi) {
       if (this.lastSegmentCount !== 0) {
         this.segments.replaceChildren();

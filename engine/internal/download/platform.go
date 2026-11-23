@@ -17,3 +17,18 @@ func revealFile(path string) {
 		_ = exec.Command("xdg-open", path).Start()
 	}
 }
+
+// openFile hands the file to the system's default handler for its type.
+func openFile(path string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		// rundll32 resolves the shell's association; `start` would need a shell.
+		cmd = exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", path)
+	case "darwin":
+		cmd = exec.Command("open", path)
+	default:
+		cmd = exec.Command("xdg-open", path)
+	}
+	return cmd.Start()
+}

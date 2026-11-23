@@ -432,3 +432,25 @@ func (m *Manager) Reveal(id string) error {
 	revealFile(path)
 	return nil
 }
+
+// Open launches the finished file with the system default application.
+func (m *Manager) Open(id string) error {
+	j, ok := m.job(id)
+	if !ok {
+		return errors.New("job not found")
+	}
+	path := j.filePath()
+	if path == "" {
+		return errors.New("no file yet")
+	}
+	j.mu.Lock()
+	st := j.status
+	j.mu.Unlock()
+	if st != StatusCompleted {
+		return errors.New("file is not finished yet")
+	}
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("file not found: %w", err)
+	}
+	return openFile(path)
+}

@@ -20,6 +20,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   margin: 0;
@@ -120,6 +124,17 @@ body {
   display: flex;
   gap: 10px;
   padding: 16px 18px 6px;
+  border-radius: var(--radius);
+  transition: box-shadow 0.15s ease;
+}
+
+.composer.drop-active {
+  box-shadow: inset 0 0 0 1px rgba(232, 176, 75, 0.55);
+}
+
+.composer .ghost-btn {
+  margin-left: 0;
+  flex-shrink: 0;
 }
 
 .url-input {
@@ -215,15 +230,31 @@ body {
 }
 
 .job {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 13px 16px;
   border: 1px solid var(--line-soft);
   border-radius: var(--radius);
   background: var(--bg-raised);
-  padding: 12px 14px;
-  transition: border-color 0.15s ease;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
 
 .job:hover {
   border-color: var(--line);
+}
+
+.job[data-status="completed"] {
+  background: #171a1f;
+}
+
+.job[data-status="error"] {
+  border-color: rgba(226, 104, 95, 0.3);
+}
+
+.job-main {
+  flex: 1;
+  min-width: 0;
 }
 
 .job-head {
@@ -242,16 +273,33 @@ body {
 }
 
 .job-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   color: var(--text-dim);
   white-space: nowrap;
+}
+
+.job-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.85;
 }
 
 .job-status[data-status="downloading"] {
   color: var(--ok);
 }
 
-.job-status[data-status="paused"] {
+.job-status[data-status="downloading"]::before {
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.job-status[data-status="paused"],
+.job-status[data-status="queued"] {
   color: var(--warn);
 }
 
@@ -260,16 +308,32 @@ body {
 }
 
 .job-status[data-status="completed"] {
-  color: var(--text-dim);
+  color: var(--text-faint);
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 0.9;
+  }
+  50% {
+    opacity: 0.25;
+  }
 }
 
 .job-meta {
   display: flex;
-  gap: 14px;
-  margin-top: 6px;
+  gap: 8px;
+  margin-top: 5px;
   color: var(--text-faint);
   font-size: 12px;
   font-family: var(--mono);
+}
+
+.job-meta > span:not(:empty) + span:not(:empty)::before {
+  content: "·";
+  margin-right: 8px;
+  opacity: 0.55;
 }
 
 .job-meta .speed {
@@ -309,23 +373,35 @@ body {
   height: 4px;
 }
 
+/* With per-segment bars the aggregate track is redundant: the bars already
+   show both where each connection is and how far the whole file has come. */
+.job.has-segments .track {
+  display: none;
+}
+
+.job.has-segments .segments {
+  height: 6px;
+  margin-top: 9px;
+}
+
 .segment {
   flex: 1;
-  background: #232833;
-  border-radius: 1px;
+  background: #2b313b;
+  border-radius: 2px;
   overflow: hidden;
 }
 
 .segment-done {
   height: 100%;
   width: 0;
-  background: rgba(94, 207, 154, 0.65);
+  background: var(--ok);
+  border-radius: 2px;
 }
 
 .job-actions {
   display: flex;
   gap: 6px;
-  margin-top: 10px;
+  flex-shrink: 0;
 }
 
 .job-actions:empty {

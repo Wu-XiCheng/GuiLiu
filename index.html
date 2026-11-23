@@ -18,7 +18,7 @@
       </header>
 
       <section class="composer">
-        <input
+        <label for="url-input"></label><input
           id="url-input"
           class="url-input"
           type="text"
@@ -26,6 +26,7 @@
           autocomplete="off"
           placeholder="粘贴下载链接，回车开始"
         />
+        <button class="ghost-btn paste-btn" id="paste-btn" type="button" title="从剪贴板粘贴链接">粘贴</button>
         <button class="primary-btn" id="add-btn" type="button">开始下载</button>
       </section>
       <div class="composer-hint" id="composer-hint"></div>

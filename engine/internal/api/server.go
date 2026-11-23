@@ -198,6 +198,8 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 		err = s.mgr.Cancel(id)
 	case "reveal":
 		err = s.mgr.Reveal(id)
+	case "open":
+		err = s.mgr.Open(id)
 	default:
 		writeErr(w, http.StatusNotFound, "unknown action")
 		return

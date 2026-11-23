@@ -93,6 +93,9 @@ async function runAction(id: string, action: string): Promise<void> {
       case "reveal":
         await api.reveal(id);
         break;
+      case "open":
+        await api.open(id);
+        break;
       case "remove":
         await api.remove(id);
         break;
@@ -170,10 +173,68 @@ async function resolveEngine(): Promise<EngineInfo> {
   return invoke<EngineInfo>("engine_info");
 }
 
+/** Returns a usable download URL, or null when the text is not one. */
+function extractUrl(text: string): string | null {
+  const first = text.split(/\r?\n/).find((line) => line.trim().length > 0) ?? "";
+  const trimmed = first.trim();
+  if (!trimmed) return null;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+async function pasteFromClipboard(): Promise<void> {
+  try {
+    const text = await navigator.clipboard.readText();
+    const url = extractUrl(text);
+    if (!url) {
+      setHint("剪贴板里没有可用的直链。", true);
+      return;
+    }
+    urlInput.value = url;
+    setHint("");
+    urlInput.focus();
+  } catch {
+    setHint("读取剪贴板被拒绝了，手动粘贴吧。", true);
+  }
+}
+
+/** Accepts a URL dragged in from a browser window or another app. */
+function wireDropTarget(): void {
+  const composer = document.querySelector(".composer") as HTMLElement | null;
+  document.addEventListener("dragover", (ev) => {
+    ev.preventDefault();
+    composer?.classList.add("drop-active");
+  });
+  document.addEventListener("dragleave", (ev) => {
+    if (!ev.relatedTarget) composer?.classList.remove("drop-active");
+  });
+  document.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    composer?.classList.remove("drop-active");
+    const dt = ev.dataTransfer;
+    if (!dt) return;
+    const raw = dt.getData("text/uri-list") || dt.getData("text/plain");
+    const url = extractUrl(raw);
+    if (!url) {
+      setHint("拖进来的不是下载直链。", true);
+      return;
+    }
+    urlInput.value = url;
+    void addJob();
+  });
+}
+
 async function boot(): Promise<void> {
   wireJobActions();
+  wireDropTarget();
 
   addBtn.addEventListener("click", () => void addJob());
+  $("paste-btn").addEventListener("click", () => void pasteFromClipboard());
   urlInput.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") void addJob();
   });
