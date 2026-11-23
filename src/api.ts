@@ -43,7 +43,14 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  health: () => request<{ ok: boolean; version: string }>("/api/health"),
+  health: () =>
+    request<{
+      ok: boolean;
+      version: string;
+      ingestPort: number;
+      ingestReady: boolean;
+      ingestError?: string;
+    }>("/api/health"),
   listJobs: () => request<JobView[]>("/api/jobs"),
   probe: (url: string) =>
     request<ProbeResult>("/api/probe", { method: "POST", body: JSON.stringify({ url }) }),

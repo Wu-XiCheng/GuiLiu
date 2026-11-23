@@ -942,6 +942,14 @@ input {
   line-height: 1.55;
 }
 
+#ingest-state[data-state="ok"] {
+  color: #0a7d3f;
+}
+
+#ingest-state[data-state="bad"] {
+  color: var(--danger);
+}
+
 .check {
   display: flex;
   align-items: flex-start;

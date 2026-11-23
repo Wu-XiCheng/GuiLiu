@@ -493,6 +493,19 @@ async function pushClipboardSetting(): Promise<void> {
   }
 }
 
+/**
+ * The extension posts to a fixed port. When another Guiliu instance already
+ * holds it, this instance cannot receive links — say so instead of failing
+ * quietly.
+ */
+function showIngestState(port: number, ready: boolean): void {
+  const el = $("ingest-state");
+  el.textContent = ready
+    ? `浏览器接管：端口 ${port} 已就绪，扩展的链接会直接弹到这里`
+    : `浏览器接管：端口 ${port} 被另一个归流实例占用，本窗口收不到扩展的链接`;
+  el.dataset.state = ready ? "ok" : "bad";
+}
+
 function wireClipboardWatch(): void {
   void import("@tauri-apps/api/event")
     .then(({ listen }) =>
@@ -710,6 +723,7 @@ async function boot(): Promise<void> {
     $("about-version").textContent = version;
     $("stat-engine").textContent = version;
     statVersion.textContent = `归流 ${version}`;
+    showIngestState(health.ingestPort, health.ingestReady);
     // Settings need the engine URL, so they load only after setEngine above.
     void loadSettings();
   } catch (err) {
