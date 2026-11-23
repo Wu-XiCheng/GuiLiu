@@ -1,23 +1,32 @@
 // Hands download links to the running Guiliu app over its local ingest port.
 const INGEST = "http://127.0.0.1:17890/ingest";
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.create({
-    id: "guiliu-link",
-    title: "用归流下载此链接",
-    contexts: ["link"],
+// Build the menu on every service-worker start, not just on install: a worker
+// that died once can otherwise leave the user with no menu at all, and Chrome
+// does not re-run onInstalled for an already loaded extension.
+function installMenus() {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "guiliu-link",
+      title: "用归流下载此链接",
+      contexts: ["link"],
+    });
+    chrome.contextMenus.create({
+      id: "guiliu-media",
+      title: "用归流下载此媒体",
+      contexts: ["video", "audio", "image"],
+    });
+    chrome.contextMenus.create({
+      id: "guiliu-page",
+      title: "用归流下载本页地址",
+      contexts: ["page"],
+    });
   });
-  chrome.contextMenus.create({
-    id: "guiliu-media",
-    title: "用归流下载此媒体",
-    contexts: ["video", "audio", "image"],
-  });
-  chrome.contextMenus.create({
-    id: "guiliu-page",
-    title: "用归流下载本页地址",
-    contexts: ["page"],
-  });
-});
+}
+
+chrome.runtime.onInstalled.addListener(installMenus);
+chrome.runtime.onStartup.addListener(installMenus);
+installMenus();
 
 chrome.contextMenus.onClicked.addListener((info) => {
   const url = info.linkUrl || info.srcUrl || info.pageUrl;
