@@ -1,0 +1,221 @@
+import type { JobStatus, JobView } from "./types";
+
+const STATUS_TEXT: Record<JobStatus, string> = {
+  queued: "排队中",
+  downloading: "下载中",
+  paused: "已暂停",
+  completed: "已完成",
+  error: "出错",
+  canceled: "已取消",
+};
+
+const UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
+
+export function formatBytes(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  let value = n;
+  let unit = 0;
+  while (value >= 1024 && unit < UNITS.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const digits = value >= 100 || unit === 0 ? 0 : 1;
+  return `${value.toFixed(digits)} ${UNITS[unit]}`;
+}
+
+export function formatSpeed(n: number): string {
+  return n > 0 ? `${formatBytes(n)}/s` : "—";
+}
+
+/** Actions still offered for a job in the given state. */
+function actionsFor(status: JobStatus): Array<{ action: string; label: string; danger?: boolean }> {
+  switch (status) {
+    case "downloading":
+      return [
+        { action: "pause", label: "暂停" },
+        { action: "cancel", label: "取消", danger: true },
+      ];
+    case "paused":
+    case "queued":
+      return [
+        { action: "resume", label: "继续" },
+        { action: "cancel", label: "取消", danger: true },
+      ];
+    case "error":
+      return [
+        { action: "resume", label: "重试" },
+        { action: "cancel", label: "取消", danger: true },
+      ];
+    case "completed":
+      return [
+        { action: "reveal", label: "打开位置" },
+        { action: "remove", label: "移除记录", danger: true },
+      ];
+    case "canceled":
+      return [{ action: "remove", label: "移除记录", danger: true }];
+  }
+}
+
+class JobRow {
+  readonly el: HTMLDivElement;
+  private readonly name: HTMLElement;
+  private readonly status: HTMLElement;
+  private readonly size: HTMLElement;
+  private readonly speed: HTMLElement;
+  private readonly conns: HTMLElement;
+  private readonly fill: HTMLElement;
+  private readonly segments: HTMLElement;
+  private readonly segmentBars: HTMLElement[] = [];
+  private readonly actions: HTMLElement;
+  private readonly error: HTMLElement;
+  private lastStatus: JobStatus | null = null;
+  private lastSegmentCount = 0;
+
+  constructor(job: JobView) {
+    this.el = document.createElement("div");
+    this.el.className = "job";
+    this.el.dataset.id = job.id;
+    this.el.innerHTML = `
+      <div class="job-head">
+        <span class="job-name"></span>
+        <span class="job-status"></span>
+      </div>
+      <div class="job-meta">
+        <span class="size"></span>
+        <span class="speed"></span>
+        <span class="conns"></span>
+      </div>
+      <div class="track"><div class="track-fill"></div></div>
+      <div class="segments"></div>
+      <div class="job-error" hidden></div>
+      <div class="job-actions"></div>`;
+    this.name = this.el.querySelector(".job-name") as HTMLElement;
+    this.status = this.el.querySelector(".job-status") as HTMLElement;
+    this.size = this.el.querySelector(".size") as HTMLElement;
+    this.speed = this.el.querySelector(".speed") as HTMLElement;
+    this.conns = this.el.querySelector(".conns") as HTMLElement;
+    this.fill = this.el.querySelector(".track-fill") as HTMLElement;
+    this.segments = this.el.querySelector(".segments") as HTMLElement;
+    this.actions = this.el.querySelector(".job-actions") as HTMLElement;
+    this.error = this.el.querySelector(".job-error") as HTMLElement;
+  }
+
+  update(job: JobView): void {
+    this.name.textContent = job.fileName || "解析中…";
+    this.name.title = job.path || job.url;
+
+    this.status.textContent = STATUS_TEXT[job.status];
+    this.status.dataset.status = job.status;
+
+    const total = job.totalSize > 0 ? formatBytes(job.totalSize) : "未知大小";
+    this.size.textContent = `${formatBytes(job.downloaded)} / ${total}`;
+    this.speed.textContent = job.status === "downloading" ? formatSpeed(job.speed) : "";
+    this.conns.textContent =
+      job.supportsRange && job.connections > 1 ? `${job.connections} 连接` : "";
+
+    const pct =
+      job.totalSize > 0
+        ? Math.min(100, Math.max(0, (job.downloaded / job.totalSize) * 100))
+        : 0;
+    this.fill.style.width = `${pct}%`;
+    this.fill.classList.toggle("is-paused", job.status === "paused" || job.status === "queued");
+    this.fill.classList.toggle("is-error", job.status === "error" || job.status === "canceled");
+
+    this.renderSegments(job);
+
+    if (job.error) {
+      this.error.hidden = false;
+      this.error.textContent = job.error;
+    } else {
+      this.error.hidden = true;
+      this.error.textContent = "";
+    }
+
+    if (this.lastStatus !== job.status) {
+      this.lastStatus = job.status;
+      this.actions.innerHTML = "";
+      for (const a of actionsFor(job.status)) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = a.danger ? "action danger" : "action";
+        btn.dataset.action = a.action;
+        btn.dataset.id = job.id;
+        btn.textContent = a.label;
+        this.actions.appendChild(btn);
+      }
+    }
+  }
+
+  private renderSegments(job: JobView): void {
+    const multi = job.segments.length > 1 && job.status !== "completed";
+    if (!multi) {
+      if (this.lastSegmentCount !== 0) {
+        this.segments.replaceChildren();
+        this.segmentBars.length = 0;
+        this.lastSegmentCount = 0;
+      }
+      return;
+    }
+    if (this.segmentBars.length !== job.segments.length) {
+      this.segments.replaceChildren();
+      this.segmentBars.length = 0;
+      for (let i = 0; i < job.segments.length; i += 1) {
+        const bar = document.createElement("div");
+        bar.className = "segment";
+        const fill = document.createElement("div");
+        fill.className = "segment-done";
+        bar.appendChild(fill);
+        this.segments.appendChild(bar);
+        this.segmentBars.push(fill);
+      }
+      this.lastSegmentCount = job.segments.length;
+    }
+    job.segments.forEach((seg, i) => {
+      const bar = this.segmentBars[i];
+      if (!bar) return;
+      const size = seg.end - seg.start + 1;
+      const done = Math.min(Math.max(seg.done, 0), size);
+      bar.style.width = size > 0 ? `${(done / size) * 100}%` : "0%";
+    });
+  }
+}
+
+export class JobList {
+  private readonly rows = new Map<string, JobRow>();
+
+  constructor(
+    private readonly root: HTMLElement,
+    private readonly empty: HTMLElement,
+  ) {}
+
+  update(jobs: JobView[]): void {
+    this.empty.hidden = jobs.length > 0;
+    const seen = new Set<string>();
+
+    let previous: HTMLElement | null = null;
+    for (const job of jobs) {
+      seen.add(job.id);
+      let row = this.rows.get(job.id);
+      if (!row) {
+        row = new JobRow(job);
+        this.rows.set(job.id, row);
+      }
+      row.update(job);
+      // Keep DOM order in sync with the newest-first API order.
+      const desired: ChildNode | null = previous
+        ? previous.nextSibling
+        : this.root.firstChild;
+      if (row.el !== desired) {
+        this.root.insertBefore(row.el, desired);
+      }
+      previous = row.el;
+    }
+
+    for (const [id, row] of this.rows) {
+      if (!seen.has(id)) {
+        row.el.remove();
+        this.rows.delete(id);
+      }
+    }
+  }
+}

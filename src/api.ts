@@ -1,0 +1,75 @@
+import type { JobView, Settings } from "./types";
+
+export interface EngineInfo {
+  port: number;
+  token: string;
+}
+
+let engine: EngineInfo | null = null;
+
+export function setEngine(info: EngineInfo): void {
+  engine = info;
+}
+
+export function engineBase(): string {
+  if (!engine) throw new Error("引擎尚未就绪");
+  return `http://127.0.0.1:${engine.port}`;
+}
+
+export function engineToken(): string {
+  if (!engine) throw new Error("引擎尚未就绪");
+  return engine.token;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set("X-Guiliu-Token", engineToken());
+  if (init.body !== undefined && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const res = await fetch(engineBase() + path, { ...init, headers });
+  if (!res.ok) {
+    let message = `${res.status} ${res.statusText}`;
+    try {
+      const body = (await res.json()) as { error?: string };
+      if (body.error) message = body.error;
+    } catch {
+      /* non-JSON error bodies fall back to the status line */
+    }
+    throw new Error(message);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const api = {
+  health: () => request<{ ok: boolean; version: string }>("/api/health"),
+  listJobs: () => request<JobView[]>("/api/jobs"),
+  createJob: (url: string) =>
+    request<JobView>("/api/jobs", { method: "POST", body: JSON.stringify({ url }) }),
+  pause: (id: string) => request<JobView>(`/api/jobs/${id}/pause`, { method: "POST" }),
+  resume: (id: string) => request<JobView>(`/api/jobs/${id}/resume`, { method: "POST" }),
+  cancel: (id: string) => request<JobView>(`/api/jobs/${id}/cancel`, { method: "POST" }),
+  reveal: (id: string) => request<JobView>(`/api/jobs/${id}/reveal`, { method: "POST" }),
+  remove: (id: string) => request<void>(`/api/jobs/${id}`, { method: "DELETE" }),
+  getSettings: () => request<Settings>("/api/settings"),
+  putSettings: (s: Settings) =>
+    request<Settings>("/api/settings", { method: "PUT", body: JSON.stringify(s) }),
+};
+
+/** Opens the SSE stream; the callback receives a full job snapshot each time. */
+export function subscribeJobs(
+  onJobs: (jobs: JobView[]) => void,
+  onError: () => void,
+): () => void {
+  const source = new EventSource(`${engineBase()}/api/events?token=${encodeURIComponent(engineToken())}`);
+  source.addEventListener("jobs", (ev) => {
+    try {
+      onJobs(JSON.parse((ev as MessageEvent<string>).data) as JobView[]);
+    } catch {
+      /* a malformed frame is dropped; the next snapshot recovers */
+    }
+  });
+  source.onerror = onError;
+  return () => source.close();
+}

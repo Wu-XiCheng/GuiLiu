@@ -1,0 +1,674 @@
+package download
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+var bufPool = sync.Pool{New: func() any { b := make([]byte, 64<<10); return &b }}
+
+// Job is one download. The zero value is not usable: create it via Manager.
+type Job struct {
+	ID  string
+	URL string
+
+	mu            sync.RWMutex
+	finalURL      string
+	fileName      string
+	path          string
+	dir           string
+	totalSize     int64
+	supportsRange bool
+	etag          string
+	lastModified  string
+	contentType   string
+	connections   int
+	status        Status
+	errMsg        string
+	segments      []Segment
+	createdAt     time.Time
+	updatedAt     time.Time
+	completedAt   *time.Time
+
+	segDone []*atomic.Int64
+	saveMu  sync.Mutex
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+	speed  *speedometer
+
+	mgr *Manager
+}
+
+func newJob(mgr *Manager, rawURL, dir, fileName string, connections int) *Job {
+	now := time.Now()
+	return &Job{
+		ID:          newID(),
+		URL:         rawURL,
+		dir:         dir,
+		fileName:    fileName,
+		connections: connections,
+		status:      StatusQueued,
+		createdAt:   now,
+		updatedAt:   now,
+		speed:       &speedometer{},
+		mgr:         mgr,
+	}
+}
+
+func newID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// view produces a detached snapshot for the API.
+func (j *Job) view() JobView {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+
+	segs := make([]Segment, len(j.segments))
+	copy(segs, j.segments)
+	for i := range segs {
+		if i < len(j.segDone) {
+			segs[i].Done = j.segDone[i].Load()
+		}
+	}
+	dl := segmentsTotal(segs)
+	if j.status == StatusCompleted {
+		dl = j.totalSize
+	}
+	speed := int64(0)
+	if j.status == StatusDownloading && j.speed != nil {
+		speed = j.speed.current()
+	}
+	return JobView{
+		ID:            j.ID,
+		URL:           j.URL,
+		FinalURL:      j.finalURL,
+		FileName:      j.fileName,
+		Path:          j.path,
+		Dir:           j.dir,
+		TotalSize:     j.totalSize,
+		Downloaded:    dl,
+		Speed:         speed,
+		Connections:   j.connections,
+		SupportsRange: j.supportsRange,
+		Status:        j.status,
+		Error:         j.errMsg,
+		ContentType:   j.contentType,
+		Segments:      segs,
+		CreatedAt:     j.createdAt,
+		UpdatedAt:     j.updatedAt,
+		CompletedAt:   j.completedAt,
+	}
+}
+
+func (j *Job) downloaded() int64 {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	return j.downloadedLocked()
+}
+
+func (j *Job) downloadedLocked() int64 {
+	if len(j.segDone) == 0 {
+		return segmentsTotal(j.segments)
+	}
+	var sum int64
+	for _, d := range j.segDone {
+		sum += d.Load()
+	}
+	return sum
+}
+
+func (j *Job) setStatus(s Status) {
+	j.mu.Lock()
+	j.status = s
+	j.updatedAt = time.Now()
+	j.mu.Unlock()
+	j.mgr.notify()
+}
+
+// start launches the run loop. Callers must ensure the job is resumable.
+func (j *Job) start() {
+	j.mu.Lock()
+	// done is non-nil while a run instance exists; only a paused or failed job
+	// may be relaunched. A freshly created job starts with done == nil.
+	if j.done != nil && j.status != StatusPaused && j.status != StatusError {
+		j.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	j.ctx, j.cancel = ctx, cancel
+	j.done = make(chan struct{})
+	j.status = StatusQueued
+	j.errMsg = ""
+	j.updatedAt = time.Now()
+	j.mu.Unlock()
+	j.mgr.notify()
+	go j.run()
+}
+
+func (j *Job) run() {
+	defer close(j.done)
+	defer j.flush()
+
+	// The semaphore gates how many jobs hit the network at once.
+	select {
+	case j.mgr.sem <- struct{}{}:
+	case <-j.ctx.Done():
+		return
+	}
+	defer func() { <-j.mgr.sem }()
+
+	if err := j.prepare(); err != nil {
+		if j.ctx.Err() != nil {
+			return
+		}
+		j.fail(err)
+		return
+	}
+
+	j.setStatus(StatusDownloading)
+
+	path := j.filePath()
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		j.fail(fmt.Errorf("open %s: %w", path, err))
+		return
+	}
+	defer file.Close()
+
+	if total := j.total(); total > 0 {
+		if err := file.Truncate(total); err != nil {
+			j.fail(fmt.Errorf("allocate %s: %w", path, err))
+			return
+		}
+	} else {
+		_ = file.Truncate(0)
+	}
+
+	for attempt := 0; attempt < 2; attempt++ {
+		err := j.runSegments(file)
+		if err == nil {
+			if err := file.Sync(); err != nil {
+				j.fail(err)
+				return
+			}
+			_ = file.Close()
+			j.finish()
+			return
+		}
+		if errors.Is(err, rangeIgnoredError) && j.rangeEnabled() {
+			// The server advertised ranges but answered a range request with 200.
+			// Cancelling every segment has already happened inside runSegments.
+			j.mu.Lock()
+			j.supportsRange = false
+			j.segments = []Segment{{Start: 0, End: j.totalSize - 1}}
+			j.segDone = nil
+			j.mu.Unlock()
+			if err := file.Truncate(0); err != nil {
+				j.fail(err)
+				return
+			}
+			continue
+		}
+		if j.ctx.Err() != nil {
+			return
+		}
+		j.fail(err)
+		return
+	}
+	j.fail(errors.New("download failed: server kept ignoring range requests"))
+}
+
+// runSegments starts one goroutine per segment and waits for all of them.
+// A rangeIgnoredError cancels the remaining siblings before returning.
+func (j *Job) runSegments(file *os.File) error {
+	segs := j.segmentCopies()
+	if len(segs) == 0 {
+		return errors.New("no segments")
+	}
+	done := make([]*atomic.Int64, len(segs))
+	for i := range segs {
+		done[i] = &atomic.Int64{}
+		done[i].Store(segs[i].Done)
+	}
+	j.mu.Lock()
+	j.segDone = done
+	j.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(j.ctx)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, len(segs))
+	for i := range segs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			select {
+			case errCh <- j.downloadSegment(ctx, i, file):
+			case <-ctx.Done():
+			}
+		}(i)
+	}
+
+	stopFlush := make(chan struct{})
+	go j.flushLoop(stopFlush)
+	wg.Wait()
+	close(stopFlush)
+	close(errCh)
+
+	var firstErr error
+	for err := range errCh {
+		if err == nil {
+			continue
+		}
+		if errors.Is(err, rangeIgnoredError) {
+			// Fail fast: further range attempts are pointless.
+			return err
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func (j *Job) flushLoop(stop <-chan struct{}) {
+	t := time.NewTicker(800 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+			j.flush()
+		case <-stop:
+			return
+		}
+	}
+}
+
+func (j *Job) flush() {
+	j.mu.Lock()
+	for i := range j.segments {
+		if i < len(j.segDone) {
+			j.segments[i].Done = j.segDone[i].Load()
+		}
+	}
+	j.updatedAt = time.Now()
+	j.mu.Unlock()
+	j.saveState()
+}
+
+// prepare probes the URL and either sets up a fresh file or validates that an
+// interrupted download can still be resumed.
+func (j *Job) prepare() error {
+	j.setStatus(StatusQueued)
+
+	p, err := Probe(j.ctx, j.mgr.client, j.URL)
+	if err != nil {
+		return err
+	}
+
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	changed := false
+	if j.totalSize > 0 {
+		if p.Size >= 0 && p.Size != j.totalSize {
+			changed = true
+		}
+		if p.ETag != "" && j.etag != "" && p.ETag != j.etag {
+			changed = true
+		}
+		if p.LastModified != "" && j.lastModified != "" && p.LastModified != j.lastModified {
+			changed = true
+		}
+	}
+
+	if j.path == "" || changed {
+		if changed && j.path != "" {
+			// The remote object changed under us; restart from scratch.
+			_ = os.Remove(j.path)
+		}
+		dir := j.dir
+		if dir == "" {
+			d, derr := j.mgr.settings.DownloadDir()
+			if derr != nil {
+				return derr
+			}
+			dir = d
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		name := j.fileName
+		if name == "" {
+			name = p.FileName
+		}
+		path := uniquePath(dir, sanitizeFileName(name))
+		j.path = path
+		j.dir = dir
+		j.fileName = filepath.Base(path)
+		j.totalSize = p.Size
+		j.supportsRange = p.Ranges
+		j.connections = j.mgr.defaultConnections()
+		j.segments = buildSegments(p.Size, p.Ranges, j.connections)
+		j.segDone = nil
+	}
+
+	if j.finalURL == "" || p.FinalURL != "" {
+		j.finalURL = p.FinalURL
+	}
+	j.etag = p.ETag
+	j.lastModified = p.LastModified
+	j.contentType = p.ContentType
+	if len(j.segments) > 0 {
+		j.connections = len(j.segments)
+	}
+	j.updatedAt = time.Now()
+	return nil
+}
+
+func buildSegments(size int64, ranges bool, connections int) []Segment {
+	if !ranges || size <= 0 {
+		return []Segment{{Start: 0, End: size - 1}}
+	}
+	return splitSegments(size, connections)
+}
+
+func (j *Job) segmentCopies() []Segment {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	out := make([]Segment, len(j.segments))
+	copy(out, j.segments)
+	return out
+}
+
+func (j *Job) filePath() string {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	return j.path
+}
+
+func (j *Job) total() int64 {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	return j.totalSize
+}
+
+func (j *Job) rangeEnabled() bool {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	return j.supportsRange
+}
+
+// downloadSegment retries one segment, resuming from its own atomic counter.
+func (j *Job) downloadSegment(ctx context.Context, idx int, file *os.File) error {
+	j.mu.RLock()
+	if idx >= len(j.segments) || idx >= len(j.segDone) {
+		j.mu.RUnlock()
+		return nil
+	}
+	seg := j.segments[idx]
+	ranges := j.supportsRange
+	rawURL := j.finalURL
+	if rawURL == "" {
+		rawURL = j.URL
+	}
+	j.mu.RUnlock()
+
+	if seg.End >= 0 && seg.Done >= seg.Size() {
+		return nil
+	}
+	donePtr := j.segDone[idx]
+	if !ranges && donePtr.Load() > 0 {
+		// A non-range server cannot resume; the caller truncated the file.
+		donePtr.Store(0)
+	}
+
+	const maxAttempts = 5
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := j.fetchInto(ctx, file, seg, ranges, rawURL, donePtr)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, rangeIgnoredError) {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		lastErr = err
+		delay := time.Duration(300*(1<<attempt)) * time.Millisecond
+		if delay > 5*time.Second {
+			delay = 5 * time.Second
+		}
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return fmt.Errorf("segment %d: %w", idx, lastErr)
+}
+
+func (j *Job) fetchInto(ctx context.Context, file *os.File, seg Segment, ranges bool, rawURL string, donePtr *atomic.Int64) error {
+	done := donePtr.Load()
+	useRange := ranges && seg.End >= 0
+
+	req, err := newRequest(ctx, http.MethodGet, rawURL)
+	if err != nil {
+		return err
+	}
+	if useRange {
+		if done >= seg.Size() {
+			return nil
+		}
+		end := seg.Start + seg.Size() - 1
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", seg.Start+done, end))
+	}
+	resp, err := j.mgr.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if useRange {
+		switch resp.StatusCode {
+		case http.StatusPartialContent:
+			if start, _, ok := parseContentRange(resp.Header.Get("Content-Range")); ok && start != seg.Start+done {
+				return fmt.Errorf("server sent range from %d, expected %d", start, seg.Start+done)
+			}
+		case http.StatusOK:
+			return rangeIgnoredError
+		default:
+			return fmt.Errorf("range request: HTTP %d", resp.StatusCode)
+		}
+	} else {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("GET: HTTP %d", resp.StatusCode)
+		}
+		if done != 0 {
+			// Single stream restarted at byte zero.
+			donePtr.Store(0)
+			done = 0
+			if err := file.Truncate(0); err != nil {
+				return err
+			}
+		}
+	}
+
+	var reader io.Reader = resp.Body
+	if seg.End >= 0 {
+		remain := seg.Size() - donePtr.Load()
+		if remain <= 0 {
+			return nil
+		}
+		reader = io.LimitReader(resp.Body, remain)
+	}
+	w := &offsetWriter{file: file, off: seg.Start + donePtr.Load(), done: donePtr}
+
+	buf := bufPool.Get().(*[]byte)
+	defer bufPool.Put(buf)
+	if _, err := io.CopyBuffer(w, reader, *buf); err != nil {
+		return err
+	}
+	if seg.End >= 0 && donePtr.Load() < seg.Size() {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
+// offsetWriter appends sequential bytes at a fixed file offset.
+type offsetWriter struct {
+	file *os.File
+	off  int64
+	done *atomic.Int64
+}
+
+func (w *offsetWriter) Write(p []byte) (int, error) {
+	n, err := w.file.WriteAt(p, w.off)
+	w.off += int64(n)
+	w.done.Add(int64(n))
+	return n, err
+}
+
+func (j *Job) finish() {
+	j.flush()
+
+	j.mu.Lock()
+	dl := j.downloadedLocked()
+	if j.totalSize > 0 && dl != j.totalSize {
+		j.status = StatusError
+		j.errMsg = fmt.Sprintf("size mismatch: got %d bytes, expected %d", dl, j.totalSize)
+	} else {
+		if j.totalSize <= 0 {
+			j.totalSize = dl
+		}
+		now := time.Now()
+		j.status = StatusCompleted
+		j.completedAt = &now
+		j.errMsg = ""
+	}
+	j.updatedAt = time.Now()
+	path := j.path
+	j.mu.Unlock()
+
+	if j.status == StatusCompleted {
+		j.removeState()
+		if j.mgr.settings.Get().AutoOpenFolder {
+			revealFile(path)
+		}
+	}
+	j.mgr.notify()
+}
+
+func (j *Job) fail(err error) {
+	j.mu.Lock()
+	j.status = StatusError
+	j.errMsg = err.Error()
+	j.updatedAt = time.Now()
+	j.mu.Unlock()
+	j.flush()
+	j.mgr.notify()
+}
+
+// pause stops network activity and flushes progress to disk.
+func (j *Job) pause() error {
+	j.mu.Lock()
+	st := j.status
+	cancel, done := j.cancel, j.done
+	j.mu.Unlock()
+
+	if st != StatusDownloading && st != StatusQueued {
+		return fmt.Errorf("cannot pause a %s job", st)
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+		}
+	}
+	j.mu.Lock()
+	if j.status == StatusDownloading || j.status == StatusQueued {
+		j.status = StatusPaused
+		j.updatedAt = time.Now()
+	}
+	j.mu.Unlock()
+	j.speed.reset()
+	j.flush()
+	j.mgr.notify()
+	return nil
+}
+
+// resume restarts a paused or failed job; prepare() validates whether existing
+// segments may be reused.
+func (j *Job) resume() error {
+	j.mu.Lock()
+	st := j.status
+	j.mu.Unlock()
+	if st != StatusPaused && st != StatusError {
+		return fmt.Errorf("cannot resume a %s job", st)
+	}
+	j.start()
+	return nil
+}
+
+// cancelJob stops the job and deletes the partial file.
+func (j *Job) cancelJob() error {
+	j.mu.Lock()
+	st := j.status
+	cancel, done := j.cancel, j.done
+	j.mu.Unlock()
+	if st == StatusCompleted {
+		return errors.New("job already completed")
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+		}
+	}
+	j.mu.Lock()
+	j.status = StatusCanceled
+	j.errMsg = ""
+	j.updatedAt = time.Now()
+	j.segDone = nil
+	j.segments = nil
+	path := j.path
+	j.cancel = nil
+	j.mu.Unlock()
+
+	if path != "" {
+		_ = os.Remove(path)
+	}
+	j.removeState()
+	j.speed.reset()
+	j.mgr.notify()
+	return nil
+}

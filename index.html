@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>归流</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark">归</span>
+          <span class="brand-name">归流</span>
+          <span class="brand-sub">多线程下载器</span>
+        </div>
+        <div class="engine-state" id="engine-state">正在连接引擎…</div>
+        <button class="ghost-btn" id="open-settings" type="button">设置</button>
+      </header>
+
+      <section class="composer">
+        <input
+          id="url-input"
+          class="url-input"
+          type="text"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="粘贴下载链接，回车开始"
+        />
+        <button class="primary-btn" id="add-btn" type="button">开始下载</button>
+      </section>
+      <div class="composer-hint" id="composer-hint"></div>
+
+      <main class="job-area" id="job-area">
+        <div class="empty" id="empty-state">
+          <div class="empty-glyph">↓</div>
+          <p class="empty-title">还没有任务</p>
+          <p class="empty-text">把一个直链丢进上面的输入框，归流会切成多段并发拉取。</p>
+        </div>
+        <div class="job-list" id="job-list"></div>
+      </main>
+
+      <footer class="statusbar">
+        <span id="stat-count">0 个任务</span>
+        <span id="stat-speed"></span>
+        <span class="spacer"></span>
+        <span class="muted" id="stat-engine"></span>
+      </footer>
+
+      <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+      <aside class="drawer" id="drawer" hidden aria-label="设置">
+        <header class="drawer-head">
+          <h2>设置</h2>
+          <button class="ghost-btn" id="close-settings" type="button">关闭</button>
+        </header>
+        <div class="drawer-body">
+          <label class="field">
+            <span class="field-label">下载目录</span>
+            <input id="set-dir" type="text" spellcheck="false" />
+          </label>
+          <label class="field">
+            <span class="field-label">每个任务的连接数 <em>1 – 32</em></span>
+            <input id="set-connections" type="number" min="1" max="32" />
+          </label>
+          <label class="field">
+            <span class="field-label">同时下载的任务数 <em>1 – 8</em></span>
+            <input id="set-concurrent" type="number" min="1" max="8" />
+          </label>
+          <label class="field">
+            <span class="field-label">代理 <em>留空则跟随系统</em></span>
+            <input id="set-proxy" type="text" spellcheck="false" placeholder="http://127.0.0.1:7890" />
+          </label>
+          <label class="check">
+            <input id="set-autoreveal" type="checkbox" />
+            <span>下载完成后在资源管理器中显示文件</span>
+          </label>
+          <p class="field-note">连接数与并发数在下次启动引擎时生效；代理仅在新建任务时生效。</p>
+        </div>
+        <footer class="drawer-foot">
+          <span class="save-state" id="save-state"></span>
+          <button class="primary-btn" id="save-settings" type="button">保存</button>
+        </footer>
+      </aside>
+
+      <div class="toast" id="toast" hidden></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

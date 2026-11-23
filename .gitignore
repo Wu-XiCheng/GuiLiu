@@ -1,0 +1,29 @@
+# --- Node / Vite ---
+node_modules/
+dist-web/
+.vite/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# --- Rust / Tauri ---
+src-tauri/target/
+src-tauri/gen/
+
+# Sidecar build artifacts are produced by scripts/build-engine.ps1
+src-tauri/binaries/
+
+# --- Go ---
+engine/bin/
+*.test
+
+# --- IDE / OS ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml
+
+# --- Local data ---
+.tools/
+dev-data/
