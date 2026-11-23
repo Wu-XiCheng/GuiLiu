@@ -10,6 +10,9 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{Manager, RunEvent, State};
 
+#[cfg(windows)]
+mod clipboard;
+
 /// What the frontend needs to talk to the sidecar.
 #[derive(Clone, Serialize)]
 struct EngineInfo {
@@ -25,6 +28,15 @@ struct EngineHandle {
 #[tauri::command]
 fn engine_info(state: State<'_, EngineHandle>) -> EngineInfo {
     state.info.clone()
+}
+
+/// Enables or disables the clipboard watcher; the setting lives in the UI.
+#[tauri::command]
+fn set_clipboard_watch(enabled: bool) {
+    #[cfg(windows)]
+    clipboard::set_enabled(enabled);
+    #[cfg(not(windows))]
+    let _ = enabled;
 }
 
 fn engine_exe(app: &tauri::AppHandle) -> PathBuf {
@@ -156,8 +168,11 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             #[cfg(windows)]
-            if let Some(window) = app.get_webview_window("main") {
-                paint_window_frame(&window);
+            {
+                if let Some(window) = app.get_webview_window("main") {
+                    paint_window_frame(&window);
+                }
+                clipboard::spawn(app.handle().clone());
             }
             let handle = app.handle().clone();
             let (info, child) = spawn_engine(&handle)
@@ -168,7 +183,7 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![engine_info])
+        .invoke_handler(tauri::generate_handler![engine_info, set_clipboard_watch])
         .build(tauri::generate_context!())
         .expect("failed to build the Tauri application")
         .run(|app, event| {
