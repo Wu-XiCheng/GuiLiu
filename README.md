@@ -67,6 +67,8 @@
 
 扩展 POST 到 `http://127.0.0.1:17890/ingest`，引擎用 `Origin` 前缀把关：只有 `chrome-extension://` / `moz-extension://` 能进，网页脚本一律 403。端口被占用时引擎只在 stderr 记一行，应用照常可用。
 
+> **只能手动加载。** Chrome 132 起禁用了 `--load-extension`（实测 Chrome 157 会打 `--load-extension is not allowed in Google Chrome, ignoring.` 并静默忽略），所以没有脚本能替你装扩展；用 CDP 的 `Extensions.loadUnpacked` 需要 `--enable-unsafe-extension-debugging` 且只在该进程里有效，不适合日常使用。`ingest` 端点与来源门禁已用 `curl -H 'Origin: chrome-extension://…'` 等价验证（202 / 403 / 预检 204），但扩展本身未在真实 Chrome 里点过右键菜单。
+
 ## 开发
 
 前置：Node ≥ 20、Rust ≥ 1.77（含 MSVC 工具链）、Go ≥ 1.24。
