@@ -4,11 +4,13 @@
 
 ![version](https://img.shields.io/badge/version-0.3.0-fe6e00) ![engine](https://img.shields.io/badge/engine-Go%201.24-00add8) ![shell](https://img.shields.io/badge/shell-Tauri%202-24c8db)
 
+![归流 0.3.0](docs/screenshot-0.3.0.png)
+
 ## 它是什么
 
 - **分片并发**：单文件按连接数切成若干段，多段并行拉取，进度按段可视化。
 - **断点续传**：每个任务的状态落在数据目录的 `jobs/<id>.json`，重启后接着下。
-- **轻**：引擎空闲约 12 MB 常驻，8 连接跑 10 MB 文件峰值 22 MB；不 fork 子进程，不起 Node 服务。
+- **轻**：release 实测壳 28 MB、引擎 16.9 MB 常驻；8 连接跑 10 MB 文件峰值 22 MB；不 fork 子进程，不起 Node 服务。
 - **本地通信**：引擎只监听 `127.0.0.1` 随机端口，端口与一次性 token 通过 stdout 握手 `GLD_READY <port> <token>` 交给 Tauri，前端每个请求带 `X-Guiliu-Token`。
 - **无框架前端**：Vite + TypeScript + 原生 DOM，产物约 15 KB JS。
 - **界面**：无边框窗口，深色自绘标题栏 + 暖白工作区 + 单一橙色强调；列表按行排布，操作在行尾静默待命。
