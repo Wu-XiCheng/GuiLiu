@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	neturl "net/url"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"guiliu/engine/internal/bittorrent"
 	"guiliu/engine/internal/config"
 	"guiliu/engine/internal/ratelimit"
 )
@@ -29,6 +31,9 @@ type Manager struct {
 	sched    *scheduler
 	limiter  *ratelimit.Limiter
 	client   *http.Client
+	// torrents is the lazily started bittorrent client shared by every magnet or
+	// seed task; an install that only uses HTTP never creates it.
+	torrents *bittorrent.Client
 	settings *config.Store
 	stateDir string
 
@@ -69,6 +74,13 @@ func NewManager(settings *config.Store, dataDir string) (*Manager, error) {
 		stopCh:       make(chan struct{}),
 	}
 	m.client = m.newClient()
+	m.torrents = bittorrent.New(func() string {
+		dir, err := m.settings.DownloadDir()
+		if err != nil {
+			return ""
+		}
+		return dir
+	}, filepath.Join(dataDir, "torrents"))
 	m.ApplySettings()
 	if err := m.load(); err != nil {
 		log.Printf("guiliu: loading saved jobs: %v", err)
@@ -188,6 +200,7 @@ func (m *Manager) defaultConnections() int {
 }
 
 // Create validates a URL, registers a job and starts it.
+// Create builds an HTTP job, files it, and lets the scheduler start it.
 func (m *Manager) Create(rawURL, dir, fileName string, connections int, priority string) (JobView, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
@@ -234,6 +247,84 @@ func (m *Manager) Create(rawURL, dir, fileName string, connections int, priority
 	j.saveState()
 	j.start()
 	return j.view(), nil
+}
+
+// CreateTorrent enqueues a magnet link or an uploaded .torrent file. Torrent
+// payload always lands under the configured download folder: one shared client
+// owns a single data directory, so a per-task folder is not offered.
+func (m *Manager) CreateTorrent(magnet string, seedData []byte, seedName, priority string, peers []string) (JobView, error) {
+	magnet = strings.TrimSpace(magnet)
+	seedName = strings.TrimSpace(seedName)
+	if magnet == "" && len(seedData) == 0 {
+		return JobView{}, errors.New("a magnet link or a .torrent file is required")
+	}
+	if magnet != "" && !strings.HasPrefix(magnet, "magnet:?") {
+		return JobView{}, errors.New("magnet links must start with magnet:?")
+	}
+
+	seedPath := ""
+	source := magnet
+	if len(seedData) > 0 {
+		path, err := m.torrents.StoreSeed(seedName, seedData)
+		if err != nil {
+			return JobView{}, err
+		}
+		seedPath = path
+		if source == "" {
+			source = "torrent:" + seedName
+		}
+	}
+
+	dir, err := m.settings.DownloadDir()
+	if err != nil {
+		return JobView{}, err
+	}
+	j := newJob(m, source, dir, "", 0)
+	j.kind = KindTorrent
+	j.magnet = magnet
+	j.seedPath = seedPath
+	j.peerAddrs = normalizePeers(peers)
+	j.dirAuto = false
+	j.priority = normalizePriority(priority)
+	j.queueSeq.Store(m.nextQueueSeq())
+
+	m.mu.Lock()
+	m.jobs[j.ID] = j
+	m.order = append([]string{j.ID}, m.order...)
+	m.mu.Unlock()
+
+	j.saveState()
+	j.start()
+	return j.view(), nil
+}
+
+// normalizePeers trims and de-duplicates manual peer endpoints, dropping
+// anything that is not host:port. Manual peers are a debugging aid for swarms
+// whose tracker and DHT are unreachable.
+func normalizePeers(peers []string) []string {
+	if len(peers) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(peers))
+	out := make([]string, 0, len(peers))
+	for _, raw := range peers {
+		addr := strings.TrimSpace(raw)
+		if addr == "" {
+			continue
+		}
+		if _, err := netip.ParseAddrPort(addr); err != nil {
+			continue
+		}
+		if _, dup := seen[addr]; dup {
+			continue
+		}
+		seen[addr] = struct{}{}
+		out = append(out, addr)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // List returns jobs newest-first.
@@ -490,6 +581,7 @@ func (m *Manager) PauseAll() {
 func (m *Manager) Close() {
 	m.stopOnce.Do(func() { close(m.stopCh) })
 	m.PauseAll()
+	m.torrents.Close()
 }
 
 // load restores jobs from the state directory.
@@ -545,6 +637,11 @@ func jobFromPersisted(m *Manager, p *persistedJob) *Job {
 		contentType:   p.ContentType,
 		connections:   p.Connections,
 		priority:      normalizePriority(p.Priority),
+		kind:          p.Kind,
+		infoHash:      p.InfoHash,
+		magnet:        p.Magnet,
+		seedPath:      p.SeedPath,
+		torrentDone:   p.TorrentDone,
 		status:        p.Status,
 		errMsg:        p.Error,
 		segments:      p.Segments,
@@ -557,13 +654,18 @@ func jobFromPersisted(m *Manager, p *persistedJob) *Job {
 	if j.connections < 1 {
 		j.connections = 1
 	}
+	if j.kind == "" {
+		j.kind = KindHTTP
+	}
 	j.queueSeq.Store(p.QueueSeq)
 	// A job that was mid-flight when the process died is resumable, not broken.
 	switch j.status {
 	case StatusDownloading, StatusQueued:
 		j.status = StatusPaused
 	case StatusCompleted:
-		if j.path != "" {
+		// A torrent task's path is the torrent root, which exists as soon as
+		// metadata arrived; only plain files can go missing this way.
+		if j.kind != KindTorrent && j.path != "" {
 			if _, err := os.Stat(j.path); err != nil {
 				j.status = StatusError
 				j.errMsg = "文件已被移动或删除"

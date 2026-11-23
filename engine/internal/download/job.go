@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/anacrolix/torrent"
 )
 
 var bufPool = sync.Pool{New: func() any { b := make([]byte, 64<<10); return &b }}
@@ -39,6 +41,19 @@ type Job struct {
 	contentType   string
 	connections   int
 	priority      string
+	// kind is KindHTTP for direct links and KindTorrent for magnet/seed tasks.
+	// Torrent jobs carry their own progress counter and peer table because they
+	// never build a segment list.
+	kind       string
+	magnet     string
+	seedPath   string
+	infoHash   string
+	torrent    *torrent.Torrent
+	torrentDone int64
+	peers       int
+	// peerAddrs are manual endpoints (host:port) to dial; empty for a normal
+	// magnet where trackers and DHT do the discovery.
+	peerAddrs []string
 	// queueSeq is the user-visible queue position; lower runs first. It is
 	// atomic because the scheduler reads it without taking the job lock.
 	queueSeq    atomic.Int64
@@ -74,6 +89,7 @@ func newJob(mgr *Manager, rawURL, dir, fileName string, connections int) *Job {
 		connections: connections,
 		priority:    PriorityNormal,
 		status:      StatusQueued,
+		kind:        KindHTTP,
 		createdAt:   now,
 		updatedAt:   now,
 		speed:       &speedometer{},
@@ -101,7 +117,7 @@ func (j *Job) view() JobView {
 			segs[i].Done = j.segDone[i].Load()
 		}
 	}
-	dl := segmentsTotal(segs)
+	dl := j.downloadedLocked()
 	if j.status == StatusCompleted {
 		dl = j.totalSize
 	}
@@ -122,6 +138,10 @@ func (j *Job) view() JobView {
 		Connections:   j.connections,
 		Priority:      j.priority,
 		QueueSeq:      j.queueSeq.Load(),
+		Kind:          j.kind,
+		InfoHash:      j.infoHash,
+		Magnet:        j.magnet,
+		Peers:         j.peers,
 		SupportsRange: j.supportsRange,
 		Status:        j.status,
 		Error:         j.errMsg,
@@ -140,6 +160,9 @@ func (j *Job) downloaded() int64 {
 }
 
 func (j *Job) downloadedLocked() int64 {
+	if j.kind == KindTorrent {
+		return j.torrentDone
+	}
 	if len(j.segDone) == 0 {
 		return segmentsTotal(j.segments)
 	}
@@ -202,6 +225,11 @@ func (j *Job) closeDone() {
 func (j *Job) execute() {
 	defer j.closeDone()
 	defer j.flush()
+
+	if j.kind == KindTorrent {
+		j.executeTorrent()
+		return
+	}
 
 	if err := j.prepare(); err != nil {
 		if j.ctx.Err() != nil {
@@ -674,6 +702,14 @@ func (j *Job) pause() error {
 	if st != StatusDownloading && st != StatusQueued {
 		return fmt.Errorf("cannot pause a %s job", st)
 	}
+	// Stop pulling payload before the context goes away, otherwise the client
+	// keeps writing during the shutdown wait.
+	j.mu.RLock()
+	handle := j.torrent
+	j.mu.RUnlock()
+	if handle != nil {
+		handle.DisallowDataDownload()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -737,10 +773,20 @@ func (j *Job) cancelJob() error {
 	j.segDone = nil
 	j.segments = nil
 	path := j.path
+	isTorrent := j.kind == KindTorrent
 	j.cancel = nil
 	j.mu.Unlock()
 
-	if path != "" {
+	if isTorrent {
+		j.mu.Lock()
+		handle := j.torrent
+		j.torrent = nil
+		j.mu.Unlock()
+		if handle != nil {
+			handle.Drop()
+		}
+		j.removeTorrentPayload()
+	} else if path != "" {
 		_ = os.Remove(path)
 	}
 	j.removeState()

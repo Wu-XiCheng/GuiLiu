@@ -277,63 +277,76 @@ input {
 
 /* ---------- composer ---------- */
 
-.composer-bar {
-  padding: 18px 22px 0;
-  flex-shrink: 0;
-}
-
-.composer {
+.head-left {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 46px;
-  padding: 0 6px 0 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  gap: 12px;
 }
 
-.composer:has(.url-input:focus) {
+.add-task {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.86);
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.add-task:hover {
+  border-color: rgba(254, 110, 0, 0.55);
+  background: var(--accent);
+  color: #fff;
+}
+
+.url-field {
+  flex: 1;
+  min-width: 0;
+  min-height: 68px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fff;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: 0;
+}
+
+.url-field::placeholder {
+  color: var(--faint);
+}
+
+.url-field:focus {
   border-color: rgba(254, 110, 0, 0.45);
   box-shadow: 0 0 0 3px rgba(254, 110, 0, 0.1);
 }
 
-.composer.drop-active {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(254, 110, 0, 0.14);
+.torrent-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
 }
 
-.url-input {
-  flex: 1;
+/* Torrent tasks name themselves and ignore the connection count; showing
+   those fields would suggest an influence they do not have. */
+.torrent-mode #file-name-row,
+.torrent-mode #connections-row {
+  display: none;
+}
+
+.torrent-pick {
   min-width: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  font-family: inherit;
-  font-size: 13px;
-  /* A textarea, so a multi-line paste survives; kept one line tall until the
-     content actually wraps. */
-  resize: none;
   overflow: hidden;
-  height: 22px;
-  line-height: 22px;
-  padding: 0;
-}
-
-.url-input::placeholder {
-  color: var(--faint);
-}
-
-.composer-hint {
-  min-height: 18px;
-  padding: 6px 2px 0;
-  color: var(--muted);
   font-size: 11.5px;
-}
-
-.composer-hint.error {
-  color: var(--bad);
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .primary-btn {
@@ -375,11 +388,6 @@ input {
 .ghost-btn:hover {
   border-color: #d3ccc3;
   color: var(--fg);
-}
-
-.composer .ghost-btn {
-  margin-left: 0;
-  flex-shrink: 0;
 }
 
 .text-btn {
@@ -584,6 +592,16 @@ input {
 .job-prio[data-priority="low"] {
   background: var(--surface-soft);
   color: var(--muted);
+}
+
+.job-kind {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
 .bulk-bar {
@@ -921,11 +939,12 @@ input {
 
 .field-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
 }
 
-.field-row input {
+.field-row input,
+.field-row .url-field {
   flex: 1;
   min-width: 0;
 }

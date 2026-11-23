@@ -29,6 +29,10 @@ export interface JobView {
   status: JobStatus;
   priority: Priority;
   queueSeq: number;
+  kind: "http" | "torrent";
+  infoHash?: string;
+  magnet?: string;
+  peers: number;
   error?: string;
   contentType?: string;
   segments: Segment[];

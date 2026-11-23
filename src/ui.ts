@@ -14,6 +14,19 @@ const PRIORITY_TEXT: Record<string, string> = {
   low: "低优先",
 };
 
+/**
+ * The connection-ish column: torrents count peers, plain downloads count
+ * parallel segments. Finished jobs skip it — the status column already says so.
+ */
+function jobLineDetail(job: JobView): string {
+  if (job.status === "completed" || job.status === "canceled") return "";
+  if (job.kind === "torrent") {
+    const peers = job.peers > 0 ? `${job.peers} 个对等` : "等待对等连接";
+    return job.infoHash ? `${peers} · ${job.infoHash.slice(0, 8)}` : peers;
+  }
+  return job.supportsRange && job.connections > 1 ? `${job.connections} 连接` : "";
+}
+
 const UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
 
 export function formatBytes(n: number): string {
@@ -97,6 +110,7 @@ class JobRow {
   private readonly error: HTMLElement;
   private readonly eta: HTMLElement;
   private readonly prio: HTMLElement;
+  private readonly kind: HTMLElement;
   private lastStatus: JobStatus | null = null;
   private lastSegmentCount = 0;
 
@@ -112,6 +126,7 @@ class JobRow {
       <div class="job-main">
         <div class="job-top">
           <span class="job-name"></span>
+          <span class="job-kind" hidden></span>
           <span class="job-prio" hidden></span>
           <span class="job-pct"></span>
         </div>
@@ -129,6 +144,7 @@ class JobRow {
       <div class="job-actions"></div>`;
     this.pick = this.el.querySelector(".job-pick") as HTMLInputElement;
     this.prio = this.el.querySelector(".job-prio") as HTMLElement;
+    this.kind = this.el.querySelector(".job-kind") as HTMLElement;
     this.name = this.el.querySelector(".job-name") as HTMLElement;
     this.status = this.el.querySelector(".job-status") as HTMLElement;
     this.statusText = this.el.querySelector(".job-status-text") as HTMLElement;
@@ -158,10 +174,7 @@ class JobRow {
     const total = job.totalSize > 0 ? formatBytes(job.totalSize) : "未知大小";
     this.size.textContent = `${formatBytes(job.downloaded)} / ${total}`;
     this.speed.textContent = job.status === "downloading" ? formatSpeed(job.speed) : "";
-    this.conns.textContent =
-      job.status !== "completed" && job.supportsRange && job.connections > 1
-        ? `${job.connections} 连接`
-        : "";
+    this.conns.textContent = jobLineDetail(job);
     this.eta.textContent =
       job.status === "downloading"
         ? formatEta(job.totalSize - job.downloaded, job.speed)
@@ -171,6 +184,10 @@ class JobRow {
     this.prio.hidden = job.priority === "normal";
     this.prio.textContent = PRIORITY_TEXT[job.priority] ?? "";
     this.prio.dataset.priority = job.priority;
+    // A torrent job downloads from a swarm, not from one URL; the tag keeps
+    // that visible once the row no longer shows peer counts.
+    this.kind.hidden = job.kind !== "torrent";
+    this.kind.textContent = "种子";
 
     const pct =
       job.totalSize > 0

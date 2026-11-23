@@ -55,7 +55,11 @@ export const api = {
   probe: (url: string) =>
     request<ProbeResult>("/api/probe", { method: "POST", body: JSON.stringify({ url }) }),
   createJob: (payload: {
-    url: string;
+    url?: string;
+    kind?: "http" | "torrent";
+    magnet?: string;
+    seedFile?: string;
+    seedName?: string;
     fileName?: string;
     dir?: string;
     connections?: number;

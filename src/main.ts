@@ -53,9 +53,6 @@ const FILTER_EMPTY: Record<Filter, string> = {
 
 const engineState = $("engine-state");
 const pageTitle = $("page-title");
-const composerBar = $("composer-bar");
-const urlInput = $<HTMLTextAreaElement>("url-input");
-const hint = $("composer-hint");
 const recentListEl = $("recent-list");
 const recentEmpty = $("recent-empty");
 const jobListEl = $("job-list");
@@ -82,12 +79,14 @@ const saveState = $("save-state");
 const newTask = $("new-task");
 const newTaskBackdrop = $("new-task-backdrop");
 const sourceNote = $("new-task-source");
-const urlField = $<HTMLInputElement>("new-url");
+const urlField = $<HTMLTextAreaElement>("new-url");
 const probeInfo = $("probe-info");
 const fileNameInput = $<HTMLInputElement>("new-file-name");
 const dirInput = $<HTMLInputElement>("new-dir");
 const connsInput = $<HTMLInputElement>("new-connections");
 const taskHint = $("new-task-hint");
+const torrentFile = $<HTMLInputElement>("torrent-file");
+const torrentPick = $("torrent-pick");
 
 // ---------- state ----------
 
@@ -112,6 +111,8 @@ let filter: Filter = "all";
 let jobs: JobView[] = [];
 let pendingUrl = "";
 let pendingSource: TaskSource = "manual";
+/** A chosen .torrent file, kept as base64 until the dialog is confirmed. */
+let pendingSeed: { name: string; data: string } | null = null;
 /** Host ceilings being edited in the settings page (saved with the form). */
 let siteLimits: SiteLimit[] = [];
 /** Job shown in the detail dialog, if any. */
@@ -129,9 +130,11 @@ function toast(message: string): void {
 }
 let toastTimer = 0;
 
+// There is no always-on composer any more; one-off feedback that used to live
+// there now rides on the toast. Empty messages are no-ops so callers can clear.
 function setHint(message: string, isError = false): void {
-  hint.textContent = message;
-  hint.classList.toggle("error", isError);
+  if (!message) return;
+  toast(isError ? `${message}` : message);
 }
 
 // ---------- window controls ----------
@@ -174,9 +177,6 @@ function setPage(next: Page): void {
   for (const section of document.querySelectorAll<HTMLElement>(".page")) {
     section.hidden = section.id !== `page-${next}`;
   }
-  // The composer belongs to the workspace, not to a page; settings does not
-  // need a download box.
-  composerBar.hidden = next === "settings";
   if (next === "settings") {
     saveState.textContent = "";
     saveState.className = "save-state";
@@ -410,12 +410,30 @@ async function openNewTask(url: string, from: TaskSource): Promise<void> {
   fileNameInput.value = "";
   dirInput.value = currentSettings?.downloadDir ?? "";
   connsInput.value = String(currentSettings?.connections ?? 8);
-  probeInfo.textContent = "正在探测服务器…";
+  probeInfo.hidden = true;
+  probeInfo.textContent = "";
   taskHint.textContent = "";
   taskHint.className = "save-state";
+  clearSeed();
   newTask.hidden = false;
   newTaskBackdrop.hidden = false;
+  syncTaskMode();
+
+  // Opened from the + button: the link box is the point, so put the caret
+  // there and skip probing until there is something to probe.
+  if (!url.trim()) {
+    urlField.focus();
+    return;
+  }
+  if (isMagnet(url.trim())) {
+    fileNameInput.focus();
+    probeInfo.hidden = false;
+    probeInfo.textContent = "磁力链接 · 开始后在后台抓取种子元数据";
+    return;
+  }
   fileNameInput.focus();
+  probeInfo.hidden = false;
+  probeInfo.textContent = "正在探测服务器…";
 
   try {
     const probe = await api.probe(url);
@@ -443,6 +461,55 @@ function closeNewTask(): void {
   newTask.hidden = true;
   newTaskBackdrop.hidden = true;
   pendingUrl = "";
+  clearSeed();
+}
+
+/** A torrent task takes its name and layout from the swarm, so the name and
+ * connection fields would only mislead: hide them and say why. */
+function syncTaskMode(): void {
+  const torrent = pendingSeed !== null || isMagnet(urlField.value);
+  newTask.classList.toggle("torrent-mode", torrent);
+  if (pendingSeed) {
+    probeInfo.hidden = false;
+    probeInfo.textContent = "种子文件 · 文件名与大小由种子决定，保存位置是它所在的目录";
+  } else if (isMagnet(urlField.value)) {
+    probeInfo.hidden = false;
+    probeInfo.textContent = "磁力链接 · 开始后在后台抓取种子元数据";
+  } else {
+    probeInfo.hidden = true;
+    probeInfo.textContent = "";
+  }
+}
+
+/** Forgets a chosen .torrent file and its label. */
+function clearSeed(): void {
+  pendingSeed = null;
+  torrentFile.value = "";
+  torrentPick.hidden = true;
+  torrentPick.textContent = "";
+}
+
+/** Reads a chosen .torrent into base64 so it can travel as JSON. */
+function readSeedFile(file: File): Promise<void> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const raw = String(reader.result ?? "");
+      const comma = raw.indexOf(",");
+      const data = comma >= 0 ? raw.slice(comma + 1) : raw;
+      pendingSeed = { name: file.name, data };
+      torrentPick.hidden = false;
+      torrentPick.textContent = `${file.name} · ${formatBytes(file.size)}`;
+      urlField.value = "";
+      syncTaskMode();
+      resolve();
+    };
+    reader.onerror = () => {
+      setHint("这个种子文件读不出来", true);
+      resolve();
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 async function confirmNewTask(): Promise<void> {
@@ -450,21 +517,59 @@ async function confirmNewTask(): Promise<void> {
   const name = fileNameInput.value.trim();
   const dir = dirInput.value.trim();
   const conns = Number(connsInput.value);
+  const priority = $<HTMLSelectElement>("new-priority").value as Priority;
+  // A picked .torrent wins over whatever is in the link box: the user chose a
+  // file, which is more specific than a leftover paste.
+  if (pendingSeed) {
+    startBtn.disabled = true;
+    taskHint.textContent = "正在创建任务…";
+    taskHint.className = "save-state";
+    try {
+      await api.createJob({
+        kind: "torrent",
+        seedFile: pendingSeed.data,
+        seedName: pendingSeed.name,
+        priority,
+      });
+      closeNewTask();
+      setHint(pendingSource === "manual" ? "" : "已从外部添加任务。");
+    } catch (err) {
+      taskHint.textContent = err instanceof Error ? err.message : String(err);
+      taskHint.className = "save-state bad";
+    } finally {
+      startBtn.disabled = false;
+    }
+    return;
+  }
+  // The dialog's own box wins: the user may have typed or edited a link after
+  // a clipboard hit filled it in.
+  const links = extractUrls(urlField.value);
+  if (links.length === 0) {
+    taskHint.textContent = "先填一个 http(s) 链接或 magnet 磁力链接";
+    taskHint.className = "save-state bad";
+    urlField.focus();
+    return;
+  }
+  if (links.length > 1) {
+    closeNewTask();
+    await addMany(links);
+    return;
+  }
   startBtn.disabled = true;
   taskHint.textContent = "正在创建任务…";
   taskHint.className = "save-state";
   try {
+    const link = links[0] ?? "";
     await api.createJob({
-      url: pendingUrl || urlField.value.trim(),
+      url: link,
+      kind: isMagnet(link) ? "torrent" : undefined,
       fileName: name || undefined,
       dir: dir || undefined,
       connections: Number.isFinite(conns) && conns > 0 ? conns : undefined,
-      priority: $<HTMLSelectElement>("new-priority").value as Priority,
+      priority,
     });
     closeNewTask();
-    urlInput.value = "";
     setHint(pendingSource === "manual" ? "" : "已从外部添加任务。");
-    urlInput.focus();
   } catch (err) {
     taskHint.textContent = err instanceof Error ? err.message : String(err);
     taskHint.className = "save-state bad";
@@ -473,37 +578,18 @@ async function confirmNewTask(): Promise<void> {
   }
 }
 
-/** Reads the composer and opens the dialog for a manual add. A multi-line paste
- *  is treated as a batch: those links go straight in with the saved defaults
- *  instead of opening one dialog per link. */
-async function addJob(): Promise<void> {
-  const links = extractUrls(urlInput.value);
-  if (links.length === 0) {
-    setHint("先粘贴一个 http(s) 链接。", true);
-    return;
-  }
-  setHint("");
-  if (links.length > 1) {
-    await addMany(links);
-    return;
-  }
-  const first = links[0];
-  if (!first) return;
-  await openNewTask(first, "manual");
-}
-
+/** Batch add with the saved defaults; used for multi-line pastes. */
 async function addMany(links: string[]): Promise<void> {
   let ok = 0;
   let failed = 0;
   for (const url of links) {
     try {
-      await api.createJob({ url });
+      await api.createJob(isMagnet(url) ? { url, kind: "torrent" } : { url });
       ok += 1;
     } catch {
       failed += 1;
     }
   }
-  urlInput.value = "";
   setHint(failed > 0 ? `已添加 ${ok} 个，${failed} 个失败` : `已添加 ${ok} 个任务`, failed > 0);
 }
 
@@ -723,13 +809,22 @@ function renderDetail(job: JobView): void {
     ["保存位置", job.path || job.dir],
     ["大小", job.totalSize > 0 ? formatBytes(job.totalSize) : "未知"],
     ["已下载", formatBytes(job.downloaded)],
-    ["连接数", job.connections > 0 ? `${job.connections}${job.supportsRange ? "" : "（单流）"}` : "—"],
+  ];
+  if (job.kind !== "torrent") {
+    rows.push(["连接数", job.connections > 0 ? `${job.connections}${job.supportsRange ? "" : "（单流）"}` : "—"]);
+  }
+  rows.push(
     ["优先级", job.priority === "high" ? "高" : job.priority === "low" ? "低" : "普通"],
     ["内容类型", job.contentType || "—"],
     ["创建时间", stamp(job.createdAt)],
     ["完成时间", stamp(job.completedAt)],
-  ];
+  );
   if (job.error) rows.push(["错误", job.error]);
+  if (job.kind === "torrent") {
+    rows.splice(5, 0, ["对等连接", job.peers > 0 ? `${job.peers} 个` : "尚未连上"]);
+    if (job.infoHash) rows.push(["种子哈希", job.infoHash]);
+    if (job.magnet) rows.push(["磁力链接", job.magnet]);
+  }
 
   const grid = $("detail-grid");
   grid.innerHTML = "";
@@ -742,9 +837,15 @@ function renderDetail(job: JobView): void {
   }
 
   const segs = job.segments ?? [];
+  const torrent = job.kind === "torrent";
+  // Torrents are split into pieces by the protocol, not into our segments;
+  // showing a segment table would be an empty shell for them.
+  $("detail-seg-head").hidden = torrent;
+  $("detail-seg-summary").hidden = torrent;
   $("detail-seg-summary").textContent =
     segs.length > 0 ? `${segs.length} 段` : "尚未探测";
   const list = $("detail-segments");
+  list.hidden = torrent;
   list.innerHTML = "";
   segs.forEach((seg, i) => {
     const size = seg.end - seg.start + 1;
@@ -790,6 +891,12 @@ function extractUrls(text: string): string[] {
   for (const line of text.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
+    // Magnet links do not survive URL normalisation cleanly (long query, no
+    // host), so recognise the scheme and keep the text as typed.
+    if (trimmed.startsWith("magnet:?")) {
+      out.push(trimmed);
+      continue;
+    }
     try {
       const url = new URL(trimmed);
       if (url.protocol === "http:" || url.protocol === "https:") out.push(url.href);
@@ -801,39 +908,40 @@ function extractUrls(text: string): string[] {
   return out;
 }
 
+function isMagnet(link: string): boolean {
+  return link.startsWith("magnet:?");
+}
+
+/** Fills the dialog's link box from the clipboard, keeping multi-line pastes. */
 async function pasteFromClipboard(): Promise<void> {
   try {
     const text = await navigator.clipboard.readText();
-    const url = extractUrl(text);
-    if (!url) {
+    const links = extractUrls(text);
+    if (links.length === 0) {
       setHint("剪贴板里没有可用的直链。", true);
       return;
     }
-    urlInput.value = url;
-    setHint("");
-    urlInput.focus();
+    urlField.value = links.length > 1 ? text.trim() : links[0] ?? "";
+    urlField.focus();
+    syncTaskMode();
   } catch {
     setHint("读取剪贴板被拒绝了，手动粘贴吧。", true);
   }
 }
 
-/** Accepts a URL dragged in from a browser window or another app. */
+/**
+ * Accepts a link dragged in from a browser window or another app and opens the
+ * new-task dialog with it, rather than starting it silently.
+ */
 function wireDropTarget(): void {
-  const composer = $("composer");
   document.addEventListener("dragover", (ev) => {
-    ev.preventDefault();
-    // Reordering rows must not flash the composer's "drop a link" state.
+    // A row drag inside the list is a reorder, not a file drop.
     if ((ev.target as HTMLElement | null)?.closest(".job")) return;
-    composer.classList.add("drop-active");
-  });
-  document.addEventListener("dragleave", (ev) => {
-    if (!ev.relatedTarget) composer.classList.remove("drop-active");
+    ev.preventDefault();
   });
   document.addEventListener("drop", (ev) => {
-    ev.preventDefault();
-    composer.classList.remove("drop-active");
-    // A row drag inside the list is a reorder, not a new link.
     if ((ev.target as HTMLElement | null)?.closest(".job")) return;
+    ev.preventDefault();
     const dt = ev.dataTransfer;
     if (!dt) return;
     const raw = dt.getData("text/uri-list") || dt.getData("text/plain");
@@ -842,8 +950,7 @@ function wireDropTarget(): void {
       setHint("拖进来的不是下载直链。", true);
       return;
     }
-    urlInput.value = url;
-    void addJob();
+    void openNewTask(url, "manual");
   });
 }
 
@@ -962,18 +1069,21 @@ async function boot(): Promise<void> {
   wirePower();
   void pushClipboardSetting();
 
-  $("composer").addEventListener("submit", (ev) => {
-    ev.preventDefault();
-    void addJob();
+  $("add-task").addEventListener("click", () => openNewTask("", "manual"));
+  $("paste-new-url").addEventListener("click", () => void pasteFromClipboard());
+  $("pick-torrent").addEventListener("click", () => torrentFile.click());
+  torrentFile.addEventListener("change", () => {
+    const file = torrentFile.files?.[0];
+    if (file) void readSeedFile(file);
   });
-  urlInput.addEventListener("keydown", (ev) => {
+  urlField.addEventListener("input", () => syncTaskMode());
+  urlField.addEventListener("keydown", (ev) => {
     // Shift+Enter is kept for a new line so a batch paste can be edited.
     if (ev.key === "Enter" && !ev.shiftKey) {
       ev.preventDefault();
-      void addJob();
+      void confirmNewTask();
     }
   });
-  $("paste-btn").addEventListener("click", () => void pasteFromClipboard());
   $("save-settings").addEventListener("click", () => void saveSettings());
   $("pick-dir").addEventListener("click", () => void pickDirInto($<HTMLInputElement>("set-dir")));
   $("pick-new-dir").addEventListener("click", () => void pickDirInto(dirInput));

@@ -21,6 +21,13 @@ const (
 	StatusCanceled    Status = "canceled"
 )
 
+// Job kinds. A torrent task carries a magnet link or a stored .torrent instead
+// of a plain URL, and its transfer is driven by the bittorrent client.
+const (
+	KindHTTP    = "http"
+	KindTorrent = "torrent"
+)
+
 // Job priorities. A job with a higher rank is started before older ones so a
 // user can push something urgent ahead of a long queue.
 const (
@@ -60,6 +67,10 @@ type JobView struct {
 	Connections   int        `json:"connections"`
 	Priority      string     `json:"priority"`
 	QueueSeq      int64      `json:"queueSeq"`
+	Kind          string     `json:"kind"`
+	InfoHash      string     `json:"infoHash,omitempty"`
+	Magnet        string     `json:"magnet,omitempty"`
+	Peers         int        `json:"peers"`
 	SupportsRange bool       `json:"supportsRange"`
 	Status        Status     `json:"status"`
 	Error         string     `json:"error,omitempty"`
@@ -101,6 +112,11 @@ type persistedJob struct {
 	Connections   int        `json:"connections"`
 	Priority      string     `json:"priority,omitempty"`
 	QueueSeq      int64      `json:"queueSeq,omitempty"`
+	Kind          string     `json:"kind,omitempty"`
+	InfoHash      string     `json:"infoHash,omitempty"`
+	Magnet        string     `json:"magnet,omitempty"`
+	SeedPath      string     `json:"seedPath,omitempty"`
+	TorrentDone   int64      `json:"torrentDone,omitempty"`
 	DirAuto       bool       `json:"dirAuto,omitempty"`
 	DirSorted     bool       `json:"dirSorted,omitempty"`
 	Status        Status     `json:"status"`

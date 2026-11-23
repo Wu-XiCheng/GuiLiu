@@ -3,7 +3,7 @@
   "name": "归流下载器",
   "short_name": "归流",
   "description": "把浏览器里的链接交给归流下载器接管。",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "minimum_chrome_version": "110",
   "permissions": ["contextMenus", "activeTab"],
   "host_permissions": ["http://127.0.0.1:17890/*"],

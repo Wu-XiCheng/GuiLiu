@@ -4,6 +4,7 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -279,6 +280,15 @@ type createJobReq struct {
 	FileName    string `json:"fileName"`
 	Connections int    `json:"connections"`
 	Priority    string `json:"priority"`
+	// Kind is "http" (default) or "torrent". Torrent jobs carry either a magnet
+	// link in URL/Magnet or a base64 .torrent in SeedFile.
+	Kind     string `json:"kind"`
+	Magnet   string `json:"magnet"`
+	SeedFile string `json:"seedFile"`
+	SeedName string `json:"seedName"`
+	// Peers is an optional list of host:port endpoints to dial directly, for
+	// swarms whose tracker and DHT are unreachable.
+	Peers []string `json:"peers"`
 }
 
 func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
@@ -287,6 +297,30 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+
+	if in.Kind == "torrent" || strings.HasPrefix(strings.TrimSpace(in.URL), "magnet:?") || in.SeedFile != "" {
+		var seed []byte
+		if in.SeedFile != "" {
+			raw, err := base64.StdEncoding.DecodeString(in.SeedFile)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, "seedFile is not valid base64")
+				return
+			}
+			seed = raw
+		}
+		magnet := strings.TrimSpace(in.Magnet)
+		if magnet == "" {
+			magnet = strings.TrimSpace(in.URL)
+		}
+		view, err := s.mgr.CreateTorrent(magnet, seed, in.SeedName, in.Priority, in.Peers)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, view)
+		return
+	}
+
 	view, err := s.mgr.Create(in.URL, in.Dir, in.FileName, in.Connections, in.Priority)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())

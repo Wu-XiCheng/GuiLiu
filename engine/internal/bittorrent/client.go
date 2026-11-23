@@ -1,0 +1,182 @@
+// Package bittorrent wraps a single anacrolix/torrent client.
+//
+// The client is created lazily: its DHT node, listen socket and piece
+// bookkeeping cost real memory, so an install that only ever downloads HTTP
+// never pays for it.
+package bittorrent
+
+import (
+	"bytes"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/anacrolix/torrent"
+	"github.com/anacrolix/torrent/metainfo"
+)
+
+// Client owns the underlying torrent client and the directories it writes to.
+type Client struct {
+	// dataDir is read at start-up because the user may change the download
+	// folder while the app runs; the client is created lazily so the newest
+	// value wins.
+	dataDir func() string
+	metaDir string // where .torrent copies are kept
+
+	mu  sync.Mutex
+	cl  *torrent.Client
+	err error
+}
+
+// New returns a client that stores payload under dataDir() and bookkeeping
+// under metaDir. Nothing is started until the first Add call.
+func New(dataDir func() string, metaDir string) *Client {
+	return &Client{dataDir: dataDir, metaDir: metaDir}
+}
+
+// DataDir reports the directory torrent payload lands in.
+func (c *Client) DataDir() string {
+	if c.dataDir == nil {
+		return ""
+	}
+	return c.dataDir()
+}
+
+// handle returns the underlying client, creating it on first use.
+func (c *Client) handle() (*torrent.Client, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cl != nil {
+		return c.cl, nil
+	}
+	if c.err != nil {
+		return nil, c.err
+	}
+	if err := os.MkdirAll(c.DataDir(), 0o755); err != nil {
+		c.err = fmt.Errorf("prepare torrent data dir: %w", err)
+		return nil, c.err
+	}
+	if err := os.MkdirAll(c.metaDir, 0o755); err != nil {
+		c.err = fmt.Errorf("prepare torrent meta dir: %w", err)
+		return nil, c.err
+	}
+
+	cfg := torrent.NewDefaultClientConfig()
+	cfg.DataDir = c.DataDir()
+	cfg.Seed = false // seeding is the user's call, not ours
+	cfg.NoDefaultPortForwarding = true
+	cfg.ListenPort = 0 // let the OS pick; avoids clashing with other clients
+	cfg.DisableIPv6 = true
+	cfg.EstablishedConnsPerTorrent = 40
+	cfg.HalfOpenConnsPerTorrent = 20
+
+	cl, err := torrent.NewClient(cfg)
+	if err != nil {
+		c.err = fmt.Errorf("start bittorrent client: %w", err)
+		return nil, c.err
+	}
+	c.cl = cl
+	return cl, nil
+}
+
+// AddMagnet registers a magnet link and returns its torrent handle. The
+// metadata may still be missing; check GotInfo.
+func (c *Client) AddMagnet(uri string) (*torrent.Torrent, error) {
+	cl, err := c.handle()
+	if err != nil {
+		return nil, err
+	}
+	t, err := cl.AddMagnet(uri)
+	if err != nil {
+		return nil, fmt.Errorf("add magnet: %w", err)
+	}
+	return t, nil
+}
+
+// AddSeedBytes loads a .torrent file from memory. The file is also kept under
+// metaDir so a paused task can be resumed after a restart without the user
+// having to pick it again.
+func (c *Client) AddSeedBytes(name string, data []byte) (*torrent.Torrent, error) {
+	cl, err := c.handle()
+	if err != nil {
+		return nil, err
+	}
+	path, err := c.StoreSeed(name, data)
+	if err != nil {
+		return nil, err
+	}
+	t, err := cl.AddTorrentFromFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("load torrent file: %w", err)
+	}
+	return t, nil
+}
+
+// AddSeedFile loads a .torrent already on disk (used when resuming).
+func (c *Client) AddSeedFile(path string) (*torrent.Torrent, error) {
+	cl, err := c.handle()
+	if err != nil {
+		return nil, err
+	}
+	t, err := cl.AddTorrentFromFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("load torrent file: %w", err)
+	}
+	return t, nil
+}
+
+// AddPeers dials the given host:port endpoints. Manual peers are how a task
+// gets moving when the swarm has no reachable tracker and DHT cannot find it.
+// Malformed addresses are skipped rather than failing the whole task.
+func (c *Client) AddPeers(t *torrent.Torrent, addrs []string) {
+	if t == nil || len(addrs) == 0 {
+		return
+	}
+	infos := make([]torrent.PeerInfo, 0, len(addrs))
+	for _, raw := range addrs {
+		addr, err := netip.ParseAddrPort(strings.TrimSpace(raw))
+		if err != nil {
+			continue
+		}
+		infos = append(infos, torrent.PeerInfo{Addr: addr})
+	}
+	if len(infos) > 0 {
+		t.AddPeers(infos)
+	}
+}
+
+// StoreSeed keeps an uploaded .torrent under metaDir, keyed by info hash, so a
+// paused task can be resumed after a restart without the user picking it again.
+func (c *Client) StoreSeed(name string, data []byte) (string, error) {
+	mi, err := metainfo.Load(bytes.NewReader(data))
+	if err != nil {
+		return "", fmt.Errorf("parse torrent file: %w", err)
+	}
+	if err := os.MkdirAll(c.metaDir, 0o755); err != nil {
+		return "", fmt.Errorf("prepare torrent meta dir: %w", err)
+	}
+	path := filepath.Join(c.metaDir, mi.HashInfoBytes().HexString()+".torrent")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return "", fmt.Errorf("store torrent file: %w", err)
+	}
+	return path, nil
+}
+
+// SeedPath reports where a stored .torrent lives for the given info hash.
+func (c *Client) SeedPath(infoHash string) string {
+	return filepath.Join(c.metaDir, infoHash+".torrent")
+}
+
+// Close shuts the client down; it is safe to call on a client that never ran.
+func (c *Client) Close() {
+	c.mu.Lock()
+	cl := c.cl
+	c.cl = nil
+	c.mu.Unlock()
+	if cl != nil {
+		cl.Close()
+	}
+}
