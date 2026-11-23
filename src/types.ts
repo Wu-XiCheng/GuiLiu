@@ -6,6 +6,8 @@ export type JobStatus =
   | "error"
   | "canceled";
 
+export type Priority = "high" | "normal" | "low";
+
 export interface Segment {
   start: number;
   end: number;
@@ -25,6 +27,7 @@ export interface JobView {
   connections: number;
   supportsRange: boolean;
   status: JobStatus;
+  priority: Priority;
   error?: string;
   contentType?: string;
   segments: Segment[];
@@ -37,6 +40,7 @@ export interface Settings {
   downloadDir: string;
   connections: number;
   maxConcurrent: number;
+  speedLimitKBps: number;
   autoOpenFolder: boolean;
   proxy: string;
 }

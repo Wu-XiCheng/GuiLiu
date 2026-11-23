@@ -310,7 +310,15 @@ input {
   border: 0;
   outline: 0;
   background: transparent;
+  font-family: inherit;
   font-size: 13px;
+  /* A textarea, so a multi-line paste survives; kept one line tall until the
+     content actually wraps. */
+  resize: none;
+  overflow: hidden;
+  height: 22px;
+  line-height: 22px;
+  padding: 0;
 }
 
 .url-input::placeholder {
@@ -539,6 +547,72 @@ input {
 
 .job:last-child {
   border-bottom: 0;
+}
+
+/* Batch mode adds a checkbox column. The hidden input is display:none, so it is
+   not a grid item; the template has to grow with the class, not the markup. */
+.job.has-pick {
+  grid-template-columns: auto minmax(0, 1fr) 76px auto;
+}
+
+.job-pick {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+  /* Sit on the file-name line rather than mid-row. */
+  align-self: start;
+  margin-top: 3px;
+}
+
+.job.is-picked {
+  background: rgba(254, 110, 0, 0.045);
+}
+
+.job-prio {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.job-prio[data-priority="low"] {
+  background: var(--surface-soft);
+  color: var(--muted);
+}
+
+.bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.bulk-count {
+  margin-right: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#bulk-priority {
+  height: 27px;
+  min-width: 84px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 12px;
+  font-family: inherit;
 }
 
 .job-main {
@@ -1072,7 +1146,8 @@ input {
   min-width: 0;
 }
 
-.form-control input {
+.form-control input,
+.form-control select {
   height: 33px;
   padding: 0 10px;
   border: 1px solid var(--line);
@@ -1083,7 +1158,18 @@ input {
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 
-.form-control input:focus {
+/* Native arrow would break the flat look; draw a chevron instead. */
+.form-control select {
+  appearance: none;
+  padding-right: 30px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23797067' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  cursor: pointer;
+}
+
+.form-control input:focus,
+.form-control select:focus {
   border-color: rgba(254, 110, 0, 0.5);
   box-shadow: 0 0 0 3px rgba(254, 110, 0, 0.1);
 }

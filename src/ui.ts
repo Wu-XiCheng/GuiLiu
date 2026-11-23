@@ -9,6 +9,11 @@ const STATUS_TEXT: Record<JobStatus, string> = {
   canceled: "已取消",
 };
 
+const PRIORITY_TEXT: Record<string, string> = {
+  high: "高优先",
+  low: "低优先",
+};
+
 const UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
 
 export function formatBytes(n: number): string {
@@ -72,6 +77,7 @@ function actionsFor(status: JobStatus): Array<{ action: string; label: string; d
 
 class JobRow {
   readonly el: HTMLDivElement;
+  private readonly pick: HTMLInputElement;
   private readonly name: HTMLElement;
   private readonly status: HTMLElement;
   private readonly statusText: HTMLElement;
@@ -85,17 +91,23 @@ class JobRow {
   private readonly actions: HTMLElement;
   private readonly error: HTMLElement;
   private readonly eta: HTMLElement;
+  private readonly prio: HTMLElement;
   private lastStatus: JobStatus | null = null;
   private lastSegmentCount = 0;
 
-  constructor(job: JobView) {
+  constructor(
+    job: JobView,
+    private readonly onToggle?: (id: string, picked: boolean) => void,
+  ) {
     this.el = document.createElement("div");
     this.el.className = "job";
     this.el.dataset.id = job.id;
     this.el.innerHTML = `
+      <input class="job-pick" type="checkbox" hidden />
       <div class="job-main">
         <div class="job-top">
           <span class="job-name"></span>
+          <span class="job-prio" hidden></span>
           <span class="job-pct"></span>
         </div>
         <div class="job-meta">
@@ -110,6 +122,8 @@ class JobRow {
       </div>
       <div class="job-side"><span class="job-status"><span class="job-status-text"></span></span></div>
       <div class="job-actions"></div>`;
+    this.pick = this.el.querySelector(".job-pick") as HTMLInputElement;
+    this.prio = this.el.querySelector(".job-prio") as HTMLElement;
     this.name = this.el.querySelector(".job-name") as HTMLElement;
     this.status = this.el.querySelector(".job-status") as HTMLElement;
     this.statusText = this.el.querySelector(".job-status-text") as HTMLElement;
@@ -122,6 +136,10 @@ class JobRow {
     this.actions = this.el.querySelector(".job-actions") as HTMLElement;
     this.error = this.el.querySelector(".job-error") as HTMLElement;
     this.eta = this.el.querySelector(".eta") as HTMLElement;
+    this.pick.addEventListener("change", () => {
+      this.el.classList.toggle("is-picked", this.pick.checked);
+      this.onToggle?.(this.el.dataset.id ?? "", this.pick.checked);
+    });
   }
 
   update(job: JobView): void {
@@ -143,6 +161,11 @@ class JobRow {
       job.status === "downloading"
         ? formatEta(job.totalSize - job.downloaded, job.speed)
         : "";
+
+    // Only unusual priorities are worth a badge; "normal" is the default.
+    this.prio.hidden = job.priority === "normal";
+    this.prio.textContent = PRIORITY_TEXT[job.priority] ?? "";
+    this.prio.dataset.priority = job.priority;
 
     const pct =
       job.totalSize > 0
@@ -178,6 +201,16 @@ class JobRow {
         this.actions.appendChild(btn);
       }
     }
+  }
+
+  /** Batch mode only: show the checkbox and reflect the current selection.
+   *  The `has-pick` class adds the checkbox column; without it the grid would
+   *  reserve space for a hidden input that is not a grid item at all. */
+  setPicked(on: boolean, selectable: boolean): void {
+    this.pick.hidden = !selectable;
+    this.el.classList.toggle("has-pick", selectable);
+    this.pick.checked = on;
+    this.el.classList.toggle("is-picked", on);
   }
 
   private renderSegments(job: JobView): void {
@@ -225,12 +258,20 @@ class JobRow {
   }
 }
 
+export interface JobListOptions {
+  /** Show row checkboxes for batch actions (downloads page only). */
+  selectable?: boolean;
+  selected?: Set<string>;
+  onToggle?: (id: string, picked: boolean) => void;
+}
+
 export class JobList {
   private readonly rows = new Map<string, JobRow>();
 
   constructor(
     private readonly root: HTMLElement,
     private readonly empty?: HTMLElement,
+    private readonly opts: JobListOptions = {},
   ) {}
 
   update(jobs: JobView[]): void {
@@ -242,10 +283,11 @@ export class JobList {
       seen.add(job.id);
       let row = this.rows.get(job.id);
       if (!row) {
-        row = new JobRow(job);
+        row = new JobRow(job, this.opts.onToggle);
         this.rows.set(job.id, row);
       }
       row.update(job);
+      row.setPicked(this.opts.selected?.has(job.id) ?? false, this.opts.selectable ?? false);
       // Keep DOM order in sync with the newest-first API order.
       const desired: ChildNode | null = previous
         ? previous.nextSibling

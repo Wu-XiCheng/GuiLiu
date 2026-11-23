@@ -61,14 +61,14 @@
 
         <div class="composer-bar" id="composer-bar">
           <form class="composer" id="composer" autocomplete="off">
-            <input
+            <textarea
               id="url-input"
               class="url-input"
-              type="text"
+              rows="1"
               spellcheck="false"
               autocomplete="off"
-              placeholder="粘贴下载链接，回车开始"
-            />
+              placeholder="粘贴下载链接，回车开始（可一次粘贴多行批量添加）"
+            ></textarea>
             <button class="ghost-btn paste-btn" id="paste-btn" type="button" title="从剪贴板粘贴链接">粘贴</button>
             <button class="primary-btn" id="add-btn" type="submit">开始下载</button>
           </form>
@@ -118,6 +118,19 @@
               <button class="chip" type="button" data-filter="error">出错</button>
               <span class="filters-meta" id="list-meta"></span>
             </div>
+            <div class="bulk-bar" id="bulk-bar" hidden>
+              <span class="bulk-count" id="bulk-count">已选 0 项</span>
+              <button class="ghost-btn" data-bulk="pause" type="button">暂停</button>
+              <button class="ghost-btn" data-bulk="resume" type="button">继续</button>
+              <select id="bulk-priority" title="批量设置优先级">
+                <option value="">优先级</option>
+                <option value="high">高</option>
+                <option value="normal">普通</option>
+                <option value="low">低</option>
+              </select>
+              <button class="ghost-btn danger" data-bulk="remove" type="button">移除</button>
+              <button class="text-btn" id="bulk-clear" type="button">取消选择</button>
+            </div>
             <div class="list-panel">
               <div class="job-list" id="job-list"></div>
               <div class="empty" id="empty-state">
@@ -151,6 +164,10 @@
                 <label class="field">
                   <span class="field-label">同时下载的任务数 <em>1 – 8</em></span>
                   <input id="set-concurrent" type="number" min="1" max="8" />
+                </label>
+                <label class="field">
+                  <span class="field-label">全局限速 <em>KB/s，0 为不限速</em></span>
+                  <input id="set-speed-limit" type="number" min="0" step="64" />
                 </label>
                 <label class="check">
                   <input id="set-autoreveal" type="checkbox" />
@@ -238,6 +255,16 @@
               <div class="form-control">
                 <input id="new-connections" type="number" min="1" max="32" />
                 <p class="form-hint">支持分段时按连接数并发拉取，单段不少于 1 MB。</p>
+              </div>
+            </label>
+            <label class="form-row" for="new-priority">
+              <span class="form-label">优先级</span>
+              <div class="form-control">
+                <select id="new-priority">
+                  <option value="high">高 · 排队时先下载</option>
+                  <option value="normal" selected>普通</option>
+                  <option value="low">低 · 让出并发名额</option>
+                </select>
               </div>
             </label>
           </div>

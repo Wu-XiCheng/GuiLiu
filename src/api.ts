@@ -1,4 +1,4 @@
-import type { JobView, ProbeResult, Settings } from "./types";
+import type { JobView, Priority, ProbeResult, Settings } from "./types";
 
 export interface EngineInfo {
   port: number;
@@ -52,7 +52,13 @@ export const api = {
     fileName?: string;
     dir?: string;
     connections?: number;
+    priority?: Priority;
   }) => request<JobView>("/api/jobs", { method: "POST", body: JSON.stringify(payload) }),
+  setPriority: (id: string, priority: Priority) =>
+    request<JobView>(`/api/jobs/${id}/priority`, {
+      method: "PUT",
+      body: JSON.stringify({ priority }),
+    }),
   pause: (id: string) => request<JobView>(`/api/jobs/${id}/pause`, { method: "POST" }),
   resume: (id: string) => request<JobView>(`/api/jobs/${id}/resume`, { method: "POST" }),
   cancel: (id: string) => request<JobView>(`/api/jobs/${id}/cancel`, { method: "POST" }),
@@ -68,6 +74,7 @@ export const api = {
 export function subscribeJobs(
   onJobs: (jobs: JobView[]) => void,
   onError: () => void,
+  onIngest?: (url: string) => void,
 ): () => void {
   const source = new EventSource(`${engineBase()}/api/events?token=${encodeURIComponent(engineToken())}`);
   source.addEventListener("jobs", (ev) => {
@@ -75,6 +82,14 @@ export function subscribeJobs(
       onJobs(JSON.parse((ev as MessageEvent<string>).data) as JobView[]);
     } catch {
       /* a malformed frame is dropped; the next snapshot recovers */
+    }
+  });
+  source.addEventListener("ingest", (ev) => {
+    try {
+      const payload = JSON.parse((ev as MessageEvent<string>).data) as { url?: string };
+      if (payload.url) onIngest?.(payload.url);
+    } catch {
+      /* ignore malformed ingest frames */
     }
   });
   source.onerror = onError;

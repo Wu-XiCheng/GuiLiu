@@ -3,12 +3,19 @@ import { invoke } from "@tauri-apps/api/core";
 import { api, setEngine, subscribeJobs } from "./api";
 import type { EngineInfo } from "./api";
 import { JobList, formatBytes, formatSpeed } from "./ui";
-import type { JobView, Settings } from "./types";
+import type { JobView, Priority, Settings } from "./types";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
 type Page = "overview" | "downloads" | "settings";
 type Filter = "all" | "downloading" | "paused" | "completed" | "error";
+/** Where a new task came from; only changes the caption in the dialog. */
+type TaskSource = "manual" | "clipboard" | "extension";
+
+const SOURCE_LABEL: Record<Exclude<TaskSource, "manual">, string> = {
+  clipboard: "从剪贴板识别到链接",
+  extension: "从浏览器收到链接",
+};
 
 const PAGE_TITLES: Record<Page, string> = {
   overview: "总览",
@@ -29,7 +36,7 @@ const FILTER_EMPTY: Record<Filter, string> = {
 const engineState = $("engine-state");
 const pageTitle = $("page-title");
 const composerBar = $("composer-bar");
-const urlInput = $<HTMLInputElement>("url-input");
+const urlInput = $<HTMLTextAreaElement>("url-input");
 const hint = $("composer-hint");
 const recentListEl = $("recent-list");
 const recentEmpty = $("recent-empty");
@@ -39,6 +46,8 @@ const emptyTitle = $("empty-title");
 const listMeta = $("list-meta");
 const navActive = $("nav-active");
 const toastEl = $("toast");
+const bulkBar = $("bulk-bar");
+const bulkCount = $("bulk-count");
 
 const statAll = $("stat-all");
 const statAllNote = $("stat-all-note");
@@ -64,14 +73,26 @@ const taskHint = $("new-task-hint");
 
 // ---------- state ----------
 
+/** Ids ticked on the downloads page; kept outside the row components so a
+ *  re-render does not lose the selection. */
+const selected = new Set<string>();
+
 const recentList = new JobList(recentListEl);
-const allList = new JobList(jobListEl, emptyState);
+const allList = new JobList(jobListEl, emptyState, {
+  selectable: true,
+  selected,
+  onToggle: (id, picked) => {
+    if (picked) selected.add(id);
+    else selected.delete(id);
+    syncBulk();
+  },
+});
 let unsubscribe: () => void = () => {};
 let currentSettings: Settings | null = null;
 let filter: Filter = "all";
 let jobs: JobView[] = [];
 let pendingUrl = "";
-let pendingSource: "manual" | "clipboard" = "manual";
+let pendingSource: TaskSource = "manual";
 
 // ---------- small helpers ----------
 
@@ -197,9 +218,21 @@ function updateStats(): void {
   recentEmpty.hidden = jobs.length > 0;
 
   const shown = applyFilter(jobs);
+  // A row that vanished (removed elsewhere) must not stay in the selection.
+  for (const id of [...selected]) {
+    if (!jobs.some((j) => j.id === id)) selected.delete(id);
+  }
   allList.update(shown);
   emptyTitle.textContent = FILTER_EMPTY[filter];
   listMeta.textContent = jobs.length > 0 ? `${shown.length} / ${jobs.length} 项` : "";
+  syncBulk();
+}
+
+/** Shows the batch bar only while something is ticked, and keeps its count
+ *  honest when rows disappear. */
+function syncBulk(): void {
+  bulkBar.hidden = selected.size === 0;
+  bulkCount.textContent = `已选 ${selected.size} 项`;
 }
 
 function applyJobs(next: JobView[]): void {
@@ -259,6 +292,70 @@ function wireFilters(): void {
   }
 }
 
+const PRIORITY_LABEL: Record<Priority, string> = {
+  high: "高优先级",
+  normal: "普通优先级",
+  low: "低优先级",
+};
+
+/** Applies a batch verb to every ticked row; rows that do not accept the verb
+ *  are skipped instead of failing the whole batch. */
+async function bulkAction(kind: string): Promise<void> {
+  const targets = jobs.filter((j) => selected.has(j.id));
+  if (targets.length === 0) return;
+  let done = 0;
+  let failed = 0;
+  for (const job of targets) {
+    try {
+      if (kind === "pause" && (job.status === "downloading" || job.status === "queued")) {
+        await api.pause(job.id);
+      } else if (kind === "resume" && (job.status === "paused" || job.status === "error")) {
+        await api.resume(job.id);
+      } else if (kind === "remove") {
+        // A running job is cancelled first: its partial file must go too.
+        if (job.status === "downloading" || job.status === "queued") await api.cancel(job.id);
+        else await api.remove(job.id);
+        selected.delete(job.id);
+      }
+      done += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  toast(failed > 0 ? `${done} 项已处理，${failed} 项失败` : `已处理 ${done} 项`);
+  updateStats();
+}
+
+async function bulkSetPriority(priority: Priority): Promise<void> {
+  const ids = [...selected];
+  let failed = 0;
+  for (const id of ids) {
+    try {
+      await api.setPriority(id, priority);
+    } catch {
+      failed += 1;
+    }
+  }
+  toast(failed > 0 ? `部分任务未能改优先级（${failed} 项）` : `已设为${PRIORITY_LABEL[priority]}`);
+  updateStats();
+}
+
+function wireBulk(): void {
+  $("bulk-clear").addEventListener("click", () => {
+    selected.clear();
+    updateStats();
+  });
+  for (const btn of document.querySelectorAll<HTMLButtonElement>("#bulk-bar [data-bulk]")) {
+    btn.addEventListener("click", () => void bulkAction(btn.dataset.bulk ?? ""));
+  }
+  $<HTMLSelectElement>("bulk-priority").addEventListener("change", (ev) => {
+    const select = ev.target as HTMLSelectElement;
+    const priority = select.value as Priority | "";
+    select.value = "";
+    if (priority) void bulkSetPriority(priority);
+  });
+}
+
 // ---------- new task dialog ----------
 
 /**
@@ -266,14 +363,15 @@ function wireFilters(): void {
  * `from` only changes the caption: a clipboard hit should say where the link
  * came from, so the dialog does not look like it opened by itself.
  */
-async function openNewTask(url: string, from: "manual" | "clipboard"): Promise<void> {
+async function openNewTask(url: string, from: TaskSource): Promise<void> {
   if (!newTask.hidden) {
     toast("已有一个新建任务窗口在等确认");
     return;
   }
   pendingUrl = url;
   pendingSource = from;
-  sourceNote.hidden = from !== "clipboard";
+  sourceNote.hidden = from === "manual";
+  if (from !== "manual") sourceNote.textContent = SOURCE_LABEL[from];
   urlField.value = url;
   fileNameInput.value = "";
   dirInput.value = currentSettings?.downloadDir ?? "";
@@ -327,10 +425,11 @@ async function confirmNewTask(): Promise<void> {
       fileName: name || undefined,
       dir: dir || undefined,
       connections: Number.isFinite(conns) && conns > 0 ? conns : undefined,
+      priority: $<HTMLSelectElement>("new-priority").value as Priority,
     });
     closeNewTask();
     urlInput.value = "";
-    setHint(pendingSource === "clipboard" ? "已从剪贴板添加任务。" : "");
+    setHint(pendingSource === "manual" ? "" : "已从外部添加任务。");
     urlInput.focus();
   } catch (err) {
     taskHint.textContent = err instanceof Error ? err.message : String(err);
@@ -340,15 +439,38 @@ async function confirmNewTask(): Promise<void> {
   }
 }
 
-/** Reads the composer and opens the dialog for a manual add. */
+/** Reads the composer and opens the dialog for a manual add. A multi-line paste
+ *  is treated as a batch: those links go straight in with the saved defaults
+ *  instead of opening one dialog per link. */
 async function addJob(): Promise<void> {
-  const url = urlInput.value.trim();
-  if (!url) {
-    setHint("先粘贴一个链接。", true);
+  const links = extractUrls(urlInput.value);
+  if (links.length === 0) {
+    setHint("先粘贴一个 http(s) 链接。", true);
     return;
   }
   setHint("");
-  await openNewTask(url, "manual");
+  if (links.length > 1) {
+    await addMany(links);
+    return;
+  }
+  const first = links[0];
+  if (!first) return;
+  await openNewTask(first, "manual");
+}
+
+async function addMany(links: string[]): Promise<void> {
+  let ok = 0;
+  let failed = 0;
+  for (const url of links) {
+    try {
+      await api.createJob({ url });
+      ok += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  urlInput.value = "";
+  setHint(failed > 0 ? `已添加 ${ok} 个，${failed} 个失败` : `已添加 ${ok} 个任务`, failed > 0);
 }
 
 // ---------- clipboard watch ----------
@@ -394,6 +516,7 @@ async function loadSettings(): Promise<void> {
     $<HTMLInputElement>("set-dir").value = s.downloadDir;
     $<HTMLInputElement>("set-connections").value = String(s.connections);
     $<HTMLInputElement>("set-concurrent").value = String(s.maxConcurrent);
+    $<HTMLInputElement>("set-speed-limit").value = String(s.speedLimitKBps);
     $<HTMLInputElement>("set-proxy").value = s.proxy;
     $<HTMLInputElement>("set-autoreveal").checked = s.autoOpenFolder;
     $<HTMLInputElement>("set-clipboard").checked = clipboardEnabled();
@@ -430,6 +553,7 @@ async function saveSettings(): Promise<void> {
     downloadDir: $<HTMLInputElement>("set-dir").value.trim(),
     connections: Number($<HTMLInputElement>("set-connections").value),
     maxConcurrent: Number($<HTMLInputElement>("set-concurrent").value),
+    speedLimitKBps: Number($<HTMLInputElement>("set-speed-limit").value),
     autoOpenFolder: $<HTMLInputElement>("set-autoreveal").checked,
     proxy: $<HTMLInputElement>("set-proxy").value.trim(),
   };
@@ -440,7 +564,9 @@ async function saveSettings(): Promise<void> {
     currentSettings = saved;
     $<HTMLInputElement>("set-connections").value = String(saved.connections);
     $<HTMLInputElement>("set-concurrent").value = String(saved.maxConcurrent);
-    await invoke("set_clipboard_watch", { enabled: watch });
+    $<HTMLInputElement>("set-speed-limit").value = String(saved.speedLimitKBps);
+    // Browser debug mode has no Rust side; push errors must not mask a save.
+    void pushClipboardSetting();
     saveState.textContent = "已保存";
     saveState.className = "save-state ok";
   } catch (err) {
@@ -453,16 +579,24 @@ async function saveSettings(): Promise<void> {
 
 /** Returns a usable download URL, or null when the text is not one. */
 function extractUrl(text: string): string | null {
-  const first = text.split(/\r?\n/).find((line) => line.trim().length > 0) ?? "";
-  const trimmed = first.trim();
-  if (!trimmed) return null;
-  try {
-    const url = new URL(trimmed);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return url.href;
-  } catch {
-    return null;
+  return extractUrls(text)[0] ?? null;
+}
+
+/** Every line that parses as an http(s) URL, in the order given. */
+function extractUrls(text: string): string[] {
+  const out: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const url = new URL(trimmed);
+      if (url.protocol === "http:" || url.protocol === "https:") out.push(url.href);
+    } catch {
+      // A pasted line that is not a URL is skipped rather than failing the
+      // whole batch.
+    }
   }
+  return out;
 }
 
 async function pasteFromClipboard(): Promise<void> {
@@ -522,6 +656,7 @@ async function resolveEngine(): Promise<EngineInfo> {
 async function boot(): Promise<void> {
   wireNavigation();
   wireFilters();
+  wireBulk();
   wireJobActions();
   wireDropTarget();
   wireWindowControls();
@@ -533,7 +668,8 @@ async function boot(): Promise<void> {
     void addJob();
   });
   urlInput.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") {
+    // Shift+Enter is kept for a new line so a batch paste can be edited.
+    if (ev.key === "Enter" && !ev.shiftKey) {
       ev.preventDefault();
       void addJob();
     }
@@ -588,10 +724,14 @@ async function boot(): Promise<void> {
   } catch (err) {
     console.error(err);
   }
-  unsubscribe = subscribeJobs(applyJobs, () => {
-    engineState.textContent = "事件流断开，重连中…";
-    engineState.classList.remove("ready");
-  });
+  unsubscribe = subscribeJobs(
+    applyJobs,
+    () => {
+      engineState.textContent = "事件流断开，重连中…";
+      engineState.classList.remove("ready");
+    },
+    (url) => void openNewTask(url, "extension"),
+  );
 }
 
 void boot();
