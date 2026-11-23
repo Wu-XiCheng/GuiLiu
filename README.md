@@ -2,7 +2,7 @@
 
 一个受够了付费墙的分片并发下载器。Tauri 2 做壳，Go 写引擎，进程常驻内存压到 **20 MB 出头**。
 
-![version](https://img.shields.io/badge/version-0.1.0-e8b04b) ![engine](https://img.shields.io/badge/engine-Go%201.24-00add8) ![shell](https://img.shields.io/badge/shell-Tauri%202-24c8db)
+![version](https://img.shields.io/badge/version-0.3.0-fe6e00) ![engine](https://img.shields.io/badge/engine-Go%201.24-00add8) ![shell](https://img.shields.io/badge/shell-Tauri%202-24c8db)
 
 ## 它是什么
 
@@ -10,7 +10,8 @@
 - **断点续传**：每个任务的状态落在数据目录的 `jobs/<id>.json`，重启后接着下。
 - **轻**：引擎空闲约 12 MB 常驻，8 连接跑 10 MB 文件峰值 22 MB；不 fork 子进程，不起 Node 服务。
 - **本地通信**：引擎只监听 `127.0.0.1` 随机端口，端口与一次性 token 通过 stdout 握手 `GLD_READY <port> <token>` 交给 Tauri，前端每个请求带 `X-Guiliu-Token`。
-- **无框架前端**：Vite + TypeScript + 原生 DOM，产物约 10 KB JS。
+- **无框架前端**：Vite + TypeScript + 原生 DOM，产物约 15 KB JS。
+- **界面**：无边框窗口，深色自绘标题栏 + 暖白工作区 + 单一橙色强调；列表按行排布，操作在行尾静默待命。
 
 ## 架构
 
@@ -90,11 +91,11 @@ npm run tauri:build                   # 产出 src-tauri/target/release/bundle/n
 
 ## 状态
 
-0.1.0 可用：分片并发下载、暂停/继续、取消、重试、崩溃恢复、打开文件/打开位置、拖入或粘贴链接、设置抽屉（目录/连接数/并发数/代理/完成后显示）、SSE 实时刷新。
+0.3.0 可用：分片并发下载、暂停/继续、取消、重试、崩溃恢复、打开文件/打开位置、拖入或粘贴链接、新建任务弹窗（探测大小与文件名、改保存目录与连接数）、原生目录选择器、设置抽屉（目录/连接数/并发数/代理/完成后显示）、SSE 实时刷新。
 
 实测（本机，Windows 11 x64）：引擎峰值常驻内存 22 MB；空载 release 版壳 28–30 MB + 引擎 16.5 MB；WebView2 渲染进程另占约 120 MB（系统组件，不属于应用自有开销）。本机 Range 服务器上 8 连接拉 200 MB 无吞吐瓶颈；公网速度取决于服务器限速。
 
-已知缺口（下一版）：下载目录选择器（现需手输路径）、新建任务时改文件名/保存位置、全局限速、剪贴板监视自动建任务、浏览器扩展接管下载。
+已知缺口（下一版）：全局限速、剪贴板监视自动建任务、浏览器扩展接管下载、任务列表批量操作。
 
 ## 版本
 
