@@ -31,18 +31,29 @@
 
 ## 3. 架构
 
-```
-┌──────────────────────── Tauri 2 (Rust) ────────────────────────┐
-│  spawn sidecar → 读 stdout 握手 `GLD_READY <port>` → kill on exit│
-│  WebView2: TypeScript UI  ── fetch/SSE ──► 127.0.0.1:<port>     │
-└────────────────────────────────────────────────────────────────┘
-                                    │
-┌──────────────────── Go sidecar (guiliu-engine) ────────────────┐
-│ HTTP API  /api/jobs /api/settings /api/events(SSE)             │
-│ Scheduler 并发任务闸门                                          │
-│ Downloader: probe → split segments → N goroutines Range 写入    │
-│ State: <file>.gld.json（分段 offset / ETag / 大小）             │
-└────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    subgraph Desktop["Tauri 2（Rust）"]
+        Shell["Rust 主进程"]
+        UI["WebView2 · TypeScript UI"]
+    end
+
+    subgraph Engine["Go sidecar（guiliu-engine）"]
+        Main["Go 引擎入口"]
+        API["HTTP API · 127.0.0.1<br/>/api/jobs、/api/settings、/api/events（SSE）"]
+        Scheduler["Scheduler<br/>控制并发任务数"]
+        Downloader["Downloader<br/>探测 → 切分分段 → 多路 Range 写入"]
+        State["State · 文件名.gld.json<br/>分段偏移、ETag、大小"]
+
+        Main --> API
+        API --> Scheduler
+        Scheduler --> Downloader
+        Downloader --> State
+    end
+
+    Shell -->|"启动 sidecar，在退出时停止"| Main
+    Main -->|"stdout 握手 · GLD_READY 携带端口"| Shell
+    UI -->|"fetch / SSE"| API
 ```
 
 ### 下载流程

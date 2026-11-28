@@ -32,19 +32,30 @@
 
 ## 架构
 
-```
-┌─────────────────────────┐        invoke("engine_info")        ┌──────────────────────────┐
-│  Tauri 窗口 (WebView2)  │ ──────────────────────────────────▶ │  Rust 壳 (src-tauri)      │
-│  Vite + TS 前端         │                                     │  spawn / kill sidecar     │
-└───────────┬─────────────┘                                     └────────────┬─────────────┘
-            │ HTTP + SSE（X-Guiliu-Token）                                  │ stdout 握手
-            ▼                                                               ▼
-┌───────────────────────────────────────────────────────────────────────────────────────┐
-│  Go 引擎 (engine/cmd/guiliu-engine)                                                    │
-│  api ── 路由/鉴权/CORS/SSE      download ── Manager → Job → 分段 goroutine → WriteAt    │
-│  config ── settings.json        bittorrent ── anacrolix/torrent（懒启动）               │
-│  procwatch ── 父进程没了就自尽                                                     │
-└───────────────────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    UI["Tauri 窗口（WebView2）<br/>Vite + TypeScript"]
+    Rust["Rust 壳（src-tauri）"]
+
+    subgraph Engine["Go 下载引擎"]
+        Main["engine/cmd/guiliu-engine"]
+        API["api<br/>路由、鉴权、CORS、SSE"]
+        Download["download<br/>Manager → Job → 并发分片 → WriteAt"]
+        Config["config<br/>settings.json"]
+        BT["bittorrent<br/>anacrolix/torrent，按需启动"]
+        Watch["procwatch<br/>父进程退出时关闭引擎"]
+
+        Main --> API
+        Main --> Watch
+        API --> Download
+        API --> Config
+        Download --> BT
+    end
+
+    UI -->|"invoke('engine_info')"| Rust
+    UI -->|"本机 HTTP / SSE，使用会话令牌"| API
+    Rust -->|"启动和停止 sidecar"| Main
+    Main -->|"stdout 握手返回端口和令牌"| Rust
 ```
 
 数据目录（`%APPDATA%\com.guiliu.downloader`）：
