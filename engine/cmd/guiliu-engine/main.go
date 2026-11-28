@@ -73,6 +73,9 @@ func main() {
 	if err := srv.StartIngest(api.IngestPort); err != nil {
 		log.Printf("guiliu: ingest port %d is taken, browser hand-off disabled for this instance: %v", api.IngestPort, err)
 	}
+	if err := srv.StartRemote(); err != nil {
+		log.Printf("guiliu: remote download unavailable: %v", err)
+	}
 
 	// The handshake line is the only thing written to stdout; logs go to stderr.
 	fmt.Printf("GLD_READY %d %s\n", port, token)

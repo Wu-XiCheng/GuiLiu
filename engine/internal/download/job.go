@@ -24,33 +24,57 @@ type Job struct {
 	ID  string
 	URL string
 
-	mu       sync.RWMutex
-	finalURL string
-	fileName string
-	path     string
-	dir      string
+	mu        sync.RWMutex
+	finalURL  string
+	sourceURL string
+	fileName  string
+	path      string
+	dir       string
 	// dirAuto means the destination directory came from settings, so the
 	// category rule may pick a subfolder for it. dirSorted makes that happen
 	// once: a re-prepare after a changed remote file must not nest folders.
-	dirAuto       bool
-	dirSorted     bool
-	totalSize     int64
-	supportsRange bool
-	etag          string
-	lastModified  string
-	contentType   string
-	connections   int
-	priority      string
+	dirAuto         bool
+	dirSorted       bool
+	totalSize       int64
+	supportsRange   bool
+	etag            string
+	lastModified    string
+	contentType     string
+	strictResume    bool
+	verifySHA256    bool
+	checksumName    string
+	checksum        string
+	fingerprint     string
+	expectedSHA256  string
+	fingerprinting  bool
+	zipSelection    *zipSelection
+	issue           string
+	issueAt         time.Time
+	transferStarted time.Time
+	diskSince       atomic.Int64
+	diskWriters     atomic.Int32
+	connections     int
+	priority        string
 	// kind is KindHTTP for direct links and KindTorrent for magnet/seed tasks.
 	// Torrent jobs carry their own progress counter and peer table because they
 	// never build a segment list.
-	kind       string
-	magnet     string
-	seedPath   string
-	infoHash   string
-	torrent    *torrent.Torrent
-	torrentDone int64
-	peers       int
+	kind               string
+	magnet             string
+	seedPath           string
+	infoHash           string
+	torrent            *torrent.Torrent
+	torrentDone        int64
+	peers              int
+	trackers           []string
+	baseTrackers       [][]string
+	trackersApplied    bool
+	currentTrackers    [][]string
+	publicMagnet       bool
+	torrentSelection   []int
+	torrentFileList    []TorrentFile
+	selectTorrentFiles bool
+	bootstrapUsed      bool
+	bt                 TorrentDiagnostics
 	// peerAddrs are manual endpoints (host:port) to dial; empty for a normal
 	// magnet where trackers and DHT do the discovery.
 	peerAddrs []string
@@ -63,6 +87,8 @@ type Job struct {
 	createdAt   time.Time
 	updatedAt   time.Time
 	completedAt *time.Time
+	startAt     *time.Time
+	waiting     bool
 
 	segDone []*atomic.Int64
 	saveMu  sync.Mutex
@@ -125,10 +151,31 @@ func (j *Job) view() JobView {
 	if j.status == StatusDownloading && j.speed != nil {
 		speed = j.speed.current()
 	}
+	categoryName := j.fileName
+	if categoryName == "" && j.kind == KindHTTP {
+		categoryName = fileNameFromURL(j.URL)
+	}
+	if j.kind == KindMedia && categoryName == "" {
+		categoryName = "video.mp4"
+	}
+	var bt *TorrentDiagnostics
+	if j.kind == KindTorrent {
+		status := j.bt
+		bt = &status
+	}
+	archiveEntry := ""
+	if j.zipSelection != nil {
+		archiveEntry = j.zipSelection.Name
+	}
 	return JobView{
 		ID:            j.ID,
 		URL:           j.URL,
 		FinalURL:      j.finalURL,
+		SourceURL:     j.sourceURL,
+		Checksum:      j.checksum,
+		Fingerprint:   j.fingerprint,
+		Diagnosis:     j.diagnosisLocked(speed),
+		ArchiveEntry:  archiveEntry,
 		FileName:      j.fileName,
 		Path:          j.path,
 		Dir:           j.dir,
@@ -139,8 +186,12 @@ func (j *Job) view() JobView {
 		Priority:      j.priority,
 		QueueSeq:      j.queueSeq.Load(),
 		Kind:          j.kind,
+		Category:      kindForFile(categoryName),
 		InfoHash:      j.infoHash,
 		Magnet:        j.magnet,
+		Trackers:      append([]string(nil), j.trackers...),
+		PublicMagnet:  j.publicMagnet,
+		BT:            bt,
 		Peers:         j.peers,
 		SupportsRange: j.supportsRange,
 		Status:        j.status,
@@ -150,6 +201,7 @@ func (j *Job) view() JobView {
 		CreatedAt:     j.createdAt,
 		UpdatedAt:     j.updatedAt,
 		CompletedAt:   j.completedAt,
+		StartAt:       j.startAt,
 	}
 }
 
@@ -160,7 +212,7 @@ func (j *Job) downloaded() int64 {
 }
 
 func (j *Job) downloadedLocked() int64 {
-	if j.kind == KindTorrent {
+	if j.kind == KindTorrent || j.kind == KindMedia {
 		return j.torrentDone
 	}
 	if len(j.segDone) == 0 {
@@ -176,6 +228,9 @@ func (j *Job) downloadedLocked() int64 {
 func (j *Job) setStatus(s Status) {
 	j.mu.Lock()
 	j.status = s
+	if s == StatusDownloading {
+		j.transferStarted = time.Now()
+	}
 	j.updatedAt = time.Now()
 	j.mu.Unlock()
 	j.mgr.notify()
@@ -196,9 +251,13 @@ func (j *Job) start() {
 	j.done = make(chan struct{})
 	j.doneOnce = sync.Once{}
 	j.status = StatusQueued
+	j.waiting = true
 	j.errMsg = ""
+	j.issue = ""
+	j.fingerprint = ""
 	j.updatedAt = time.Now()
 	j.mu.Unlock()
+	j.saveState()
 	j.mgr.notify()
 	j.mgr.sched.enqueue(j)
 }
@@ -208,6 +267,12 @@ func (j *Job) stopped() bool {
 	j.mu.RLock()
 	defer j.mu.RUnlock()
 	return j.ctx == nil || j.ctx.Err() != nil
+}
+
+func (j *Job) readyRank(now time.Time) (int, bool) {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	return priorityRank(j.priority), j.startAt == nil || !j.startAt.After(now)
 }
 
 // closeDone finishes the "run instance" exactly once, whether the job ran or
@@ -225,9 +290,22 @@ func (j *Job) closeDone() {
 func (j *Job) execute() {
 	defer j.closeDone()
 	defer j.flush()
+	j.mu.Lock()
+	j.startAt = nil
+	j.waiting = false
+	j.mu.Unlock()
+	j.saveState()
 
 	if j.kind == KindTorrent {
 		j.executeTorrent()
+		return
+	}
+	if j.kind == KindMedia {
+		j.executeMedia()
+		return
+	}
+	if j.kind == KindZIP {
+		j.executeZIP()
 		return
 	}
 
@@ -242,15 +320,28 @@ func (j *Job) execute() {
 	j.setStatus(StatusDownloading)
 
 	path := j.filePath()
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
+	flags := os.O_WRONLY
+	if !j.strictResume {
+		flags |= os.O_CREATE
+	}
+	file, err := os.OpenFile(path, flags, 0o644)
 	if err != nil {
 		j.fail(fmt.Errorf("open %s: %w", path, err))
 		return
 	}
 	defer file.Close()
 
-	if total := j.total(); total > 0 {
-		if err := file.Truncate(total); err != nil {
+	if total := j.total(); j.strictResume {
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() != total {
+			j.fail(errors.New("部分下载文件不存在或大小已变更"))
+			return
+		}
+	} else if total > 0 {
+		endWrite := j.beginDiskWrite()
+		err := file.Truncate(total)
+		endWrite()
+		if err != nil {
 			j.fail(fmt.Errorf("allocate %s: %w", path, err))
 			return
 		}
@@ -261,7 +352,10 @@ func (j *Job) execute() {
 	for attempt := 0; attempt < 2; attempt++ {
 		err := j.runSegments(file)
 		if err == nil {
-			if err := file.Sync(); err != nil {
+			endWrite := j.beginDiskWrite()
+			err := file.Sync()
+			endWrite()
+			if err != nil {
 				j.fail(err)
 				return
 			}
@@ -334,7 +428,7 @@ func (j *Job) runSegments(file *os.File) error {
 		if err == nil {
 			continue
 		}
-		if errors.Is(err, rangeIgnoredError) {
+		if errors.Is(err, rangeIgnoredError) || errors.Is(err, replacementChangedError) {
 			// Fail fast: further range attempts are pointless.
 			return err
 		}
@@ -388,6 +482,10 @@ func (j *Job) prepare() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
+	if j.strictResume && (!sameHTTPFilePath(j.finalURL, p.FinalURL) || !p.Ranges ||
+		j.totalSize != p.Size || j.etag != p.ETag) {
+		return replacementChangedError
+	}
 	changed := false
 	if j.totalSize > 0 {
 		if p.Size >= 0 && p.Size != j.totalSize {
@@ -396,13 +494,13 @@ func (j *Job) prepare() error {
 		if p.ETag != "" && j.etag != "" && p.ETag != j.etag {
 			changed = true
 		}
-		if p.LastModified != "" && j.lastModified != "" && p.LastModified != j.lastModified {
+		if !j.strictResume && p.LastModified != "" && j.lastModified != "" && p.LastModified != j.lastModified {
 			changed = true
 		}
 	}
 
-	if j.path == "" || changed {
-		if changed && j.path != "" {
+	if j.path == "" || changed || j.checksum == "mismatch" {
+		if changed && j.path != "" && j.checksum != "mismatch" {
 			// The remote object changed under us; restart from scratch.
 			_ = os.Remove(j.path)
 		}
@@ -419,28 +517,41 @@ func (j *Job) prepare() error {
 			name = p.FileName
 		}
 		name = sanitizeFileName(name)
+		preset := j.mgr.presetFor(name, j.sourceURL, j.URL, p.FinalURL)
+		j.verifySHA256 = j.verifySHA256 || preset.SHA256
+		j.checksumName = sanitizeFileName(p.FileName)
+		j.checksum = ""
 		// File the download into its category folder once, and only when the
 		// user did not choose the directory in the new-task dialog.
 		if j.dirAuto && !j.dirSorted {
 			j.dirSorted = true
-			if sub := j.mgr.categorySubdir(name); sub != "" {
+			sub := preset.Folder
+			if sub == "" {
+				sub = j.mgr.categorySubdir(name)
+			}
+			if sub != "" {
 				dir = filepath.Join(dir, sub)
 			}
 		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
-		path := uniquePath(dir, name)
+		path, err := reservePath(dir, name)
+		if err != nil {
+			return err
+		}
 		j.path = path
 		j.dir = dir
 		j.fileName = filepath.Base(path)
 		j.totalSize = p.Size
 		j.supportsRange = p.Ranges
+		j.strictResume = false
 		// Keep the per-job count chosen at creation (the dialog may override the
 		// global default); only fall back when the job never carried one.
 		if j.connections <= 0 {
 			j.connections = j.mgr.defaultConnections()
 		}
+		j.connections = j.mgr.connectionLimit(j.connections, j.URL, p.FinalURL)
 		j.segments = buildSegments(p.Size, p.Ranges, j.connections)
 		j.segDone = nil
 	}
@@ -525,13 +636,18 @@ func (j *Job) downloadSegment(ctx context.Context, idx int, file *os.File) error
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, rangeIgnoredError) {
+		if errors.Is(err, rangeIgnoredError) || errors.Is(err, replacementChangedError) {
 			return err
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		lastErr = err
+		if diagnosis := diagnoseError(err); diagnosis != "" {
+			j.mu.Lock()
+			j.issue, j.issueAt = diagnosis, time.Now()
+			j.mu.Unlock()
+		}
 		delay := time.Duration(300*(1<<attempt)) * time.Millisecond
 		if delay > 5*time.Second {
 			delay = 5 * time.Second
@@ -559,6 +675,9 @@ func (j *Job) fetchInto(ctx context.Context, file *os.File, seg Segment, ranges 
 		}
 		end := seg.Start + seg.Size() - 1
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", seg.Start+done, end))
+		if j.strictResume {
+			req.Header.Set("If-Range", j.etag)
+		}
 	}
 	resp, err := j.mgr.client.Do(req)
 	if err != nil {
@@ -567,6 +686,15 @@ func (j *Job) fetchInto(ctx context.Context, file *os.File, seg Segment, ranges 
 	defer resp.Body.Close()
 
 	if useRange {
+		if j.strictResume {
+			value := resp.Header.Get("Content-Range")
+			start, end, ok := parseContentRange(value)
+			if resp.StatusCode != http.StatusPartialContent || !ok || start != seg.Start+done || end != seg.End ||
+				parseContentRangeTotal(value) != j.totalSize || resp.Header.Get("ETag") != j.etag ||
+				!sameHTTPFilePath(rawURL, resp.Request.URL.String()) {
+				return replacementChangedError
+			}
+		}
 		switch resp.StatusCode {
 		case http.StatusPartialContent:
 			if start, _, ok := parseContentRange(resp.Header.Get("Content-Range")); ok && start != seg.Start+done {
@@ -575,11 +703,11 @@ func (j *Job) fetchInto(ctx context.Context, file *os.File, seg Segment, ranges 
 		case http.StatusOK:
 			return rangeIgnoredError
 		default:
-			return fmt.Errorf("range request: HTTP %d", resp.StatusCode)
+			return httpStatusError{"Range", resp.StatusCode}
 		}
 	} else {
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return fmt.Errorf("GET: HTTP %d", resp.StatusCode)
+			return httpStatusError{"GET", resp.StatusCode}
 		}
 		if done != 0 {
 			// Single stream restarted at byte zero.
@@ -599,7 +727,7 @@ func (j *Job) fetchInto(ctx context.Context, file *os.File, seg Segment, ranges 
 		}
 		reader = io.LimitReader(resp.Body, remain)
 	}
-	w := &offsetWriter{file: file, off: seg.Start + donePtr.Load(), done: donePtr}
+	w := &offsetWriter{file: file, off: seg.Start + donePtr.Load(), done: donePtr, job: j}
 
 	bufp := bufPool.Get().(*[]byte)
 	defer bufPool.Put(bufp)
@@ -642,17 +770,60 @@ type offsetWriter struct {
 	file *os.File
 	off  int64
 	done *atomic.Int64
+	job  *Job
 }
 
 func (w *offsetWriter) Write(p []byte) (int, error) {
+	endWrite := w.job.beginDiskWrite()
 	n, err := w.file.WriteAt(p, w.off)
+	endWrite()
 	w.off += int64(n)
 	w.done.Add(int64(n))
 	return n, err
 }
 
+func (j *Job) beginDiskWrite() func() {
+	if j.diskWriters.Add(1) == 1 {
+		j.diskSince.Store(time.Now().UnixNano())
+	}
+	return func() { j.diskWriters.Add(-1) }
+}
+
 func (j *Job) finish() {
 	j.flush()
+	if j.total() <= 0 || j.downloaded() == j.total() {
+		j.mu.Lock()
+		j.fingerprinting = j.fingerprint == ""
+		verify := j.verifySHA256 || j.expectedSHA256 != ""
+		if verify {
+			j.checksum = "checking"
+		}
+		fingerprint := j.fingerprint
+		j.mu.Unlock()
+		j.mgr.notify()
+		var err error
+		if fingerprint == "" {
+			fingerprint, err = hashFile(j.ctx, j.filePath())
+		}
+		checksum := ""
+		if verify {
+			checksum, err = j.verifyFileChecksum(fingerprint, err)
+		}
+		j.mu.Lock()
+		j.checksum = checksum
+		j.fingerprinting = false
+		if checksum != "mismatch" {
+			j.fingerprint = fingerprint
+		}
+		j.mu.Unlock()
+		if j.ctx.Err() != nil {
+			return
+		}
+		if verify && err != nil {
+			j.fail(err)
+			return
+		}
+	}
 
 	j.mu.Lock()
 	dl := j.downloadedLocked()
@@ -667,12 +838,14 @@ func (j *Job) finish() {
 		j.status = StatusCompleted
 		j.completedAt = &now
 		j.errMsg = ""
+		j.issue = ""
 	}
 	j.updatedAt = time.Now()
 	path := j.path
+	complete := j.status == StatusCompleted
 	j.mu.Unlock()
 
-	if j.status == StatusCompleted {
+	if complete {
 		j.removeState()
 		if j.mgr.settings.Get().AutoOpenFolder {
 			revealFile(path)
@@ -686,6 +859,7 @@ func (j *Job) fail(err error) {
 	j.mu.Lock()
 	j.status = StatusError
 	j.errMsg = err.Error()
+	j.issue = diagnoseError(err)
 	j.updatedAt = time.Now()
 	j.mu.Unlock()
 	j.flush()
@@ -725,6 +899,8 @@ func (j *Job) pause() error {
 	j.mu.Lock()
 	if j.status == StatusDownloading || j.status == StatusQueued {
 		j.status = StatusPaused
+		j.startAt = nil
+		j.waiting = false
 		j.updatedAt = time.Now()
 	}
 	j.mu.Unlock()
@@ -739,6 +915,23 @@ func (j *Job) pause() error {
 func (j *Job) resume() error {
 	j.mu.Lock()
 	st := j.status
+	if st == StatusError && j.completedAt != nil {
+		j.mu.Unlock()
+		return errors.New("这条任务已经完成，请找回文件或重新新建任务")
+	}
+	if j.bt.AwaitingFiles {
+		j.mu.Unlock()
+		return errors.New("请先在任务详情中选择要下载的文件")
+	}
+	if st == StatusQueued && j.startAt != nil {
+		j.startAt = nil
+		j.updatedAt = time.Now()
+		j.mu.Unlock()
+		j.saveState()
+		j.mgr.notify()
+		j.mgr.sched.kick()
+		return nil
+	}
 	j.mu.Unlock()
 	if st != StatusPaused && st != StatusError {
 		return fmt.Errorf("cannot resume a %s job", st)
@@ -747,13 +940,29 @@ func (j *Job) resume() error {
 	return nil
 }
 
+func (j *Job) canReplaceURLLocked() bool {
+	if j.kind != KindHTTP || j.completedAt != nil || (j.status != StatusPaused && j.status != StatusError) {
+		return false
+	}
+	if j.done == nil {
+		return true
+	}
+	select {
+	case <-j.done:
+		return true
+	default:
+		return false
+	}
+}
+
 // cancelJob stops the job and deletes the partial file.
 func (j *Job) cancelJob() error {
 	j.mu.Lock()
 	st := j.status
+	wasComplete := j.completedAt != nil
 	cancel, done := j.cancel, j.done
 	j.mu.Unlock()
-	if st == StatusCompleted {
+	if st == StatusCompleted || wasComplete {
 		return errors.New("job already completed")
 	}
 	if cancel != nil {
@@ -767,6 +976,10 @@ func (j *Job) cancelJob() error {
 		}
 	}
 	j.mu.Lock()
+	if j.status == StatusCompleted || j.completedAt != nil {
+		j.mu.Unlock()
+		return errors.New("job already completed")
+	}
 	j.status = StatusCanceled
 	j.errMsg = ""
 	j.updatedAt = time.Now()
@@ -774,6 +987,11 @@ func (j *Job) cancelJob() error {
 	j.segments = nil
 	path := j.path
 	isTorrent := j.kind == KindTorrent
+	isMedia := j.kind == KindMedia
+	var mediaDir string
+	if isMedia && j.dir != "" {
+		mediaDir = j.mediaWorkDir()
+	}
 	j.cancel = nil
 	j.mu.Unlock()
 
@@ -788,6 +1006,9 @@ func (j *Job) cancelJob() error {
 		j.removeTorrentPayload()
 	} else if path != "" {
 		_ = os.Remove(path)
+	}
+	if mediaDir != "" {
+		_ = os.RemoveAll(mediaDir)
 	}
 	j.removeState()
 	j.speed.reset()

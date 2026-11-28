@@ -9,11 +9,11 @@
     <div id="app">
       <aside class="rail" data-tauri-drag-region>
         <div class="brand" data-tauri-drag-region>
-          <span class="brand-mark" aria-hidden="true">归</span>
+          <img class="brand-mark" src="./extension/icon32.png" width="32" height="32" alt="" />
           <span class="brand-name">归流</span>
         </div>
         <nav class="nav" aria-label="主导航">
-          <button class="nav-item is-active" type="button" data-page="overview">
+          <button class="nav-item is-active" type="button" data-page="overview" aria-current="page">
             <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true">
               <rect x="3" y="3" width="6" height="6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3" />
               <rect x="11" y="3" width="6" height="6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3" />
@@ -30,6 +30,16 @@
             <span>下载管理</span>
             <span class="nav-badge" id="nav-active" hidden></span>
           </button>
+          <button class="nav-item" type="button" data-page="inbox">
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 10.5 5.5 5h9l2.5 5.5v5h-14zM3 10.5h4l1.5 2h3l1.5-2h4"/>
+            </svg>
+            <span>下载收件箱</span><span class="nav-badge" id="inbox-badge" hidden></span>
+          </button>
+          <button class="nav-item" type="button" data-page="tools">
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h14v9H3zM7 7V4h6v3M3 10.5h14M8.5 10v2h3v-2"/></svg>
+            <span>下载工具</span><span class="nav-badge" id="release-badge" hidden></span>
+          </button>
           <button class="nav-item" type="button" data-page="settings">
             <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true">
               <circle cx="10" cy="10" r="2.6" fill="none" stroke="currentColor" stroke-width="1.3" />
@@ -40,73 +50,99 @@
         </nav>
         <div class="rail-foot">
           <span class="engine-state" id="engine-state">正在连接引擎…</span>
+          <span class="rail-version" id="stat-version"></span>
         </div>
       </aside>
 
       <div class="stage">
         <header class="stage-head" data-tauri-drag-region>
-          <div class="head-left">
-            <h1 class="stage-title" id="page-title">总览</h1>
-            <button class="add-task" id="add-task" type="button" title="新建任务" aria-label="新建任务">
+          <h1 class="stage-title" id="page-title" data-tauri-drag-region>总览</h1>
+          <div class="head-actions">
+            <button class="add-task primary-btn" id="add-task" type="button" title="新建任务">
               <svg viewBox="0 0 18 18" width="15" height="15" aria-hidden="true"><path d="M9 4v10M4 9h10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg>
+              新建任务
             </button>
-          </div>
-          <div class="window-ctrls">
+            <div class="window-ctrls" aria-label="窗口控制">
             <button class="win-btn" id="win-min" type="button" title="最小化" aria-label="最小化">
               <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><path d="M4.5 9h9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" /></svg>
             </button>
             <button class="win-btn" id="win-max" type="button" title="最大化" aria-label="最大化">
               <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><rect x="4.8" y="4.8" width="8.4" height="8.4" rx="1" fill="none" stroke="currentColor" stroke-width="1.2" /></svg>
             </button>
-            <button class="win-btn win-close" id="win-close" type="button" title="关闭" aria-label="关闭">
+            <button class="win-btn win-close" id="win-close" type="button" title="关闭到系统托盘" aria-label="关闭到系统托盘">
               <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" /></svg>
             </button>
+            </div>
           </div>
         </header>
 
         <div class="stage-body" id="stage-body">
           <section class="page" id="page-overview">
-            <div class="stat-grid">
-              <article class="stat">
-                <span class="stat-label">全部任务</span>
-                <span class="stat-value" id="stat-all">0</span>
-                <span class="stat-note" id="stat-all-note">尚无任务</span>
-              </article>
-              <article class="stat">
-                <span class="stat-label">正在下载</span>
-                <span class="stat-value" id="stat-active">0</span>
-                <span class="stat-note" id="stat-active-note">—</span>
-              </article>
-              <article class="stat">
-                <span class="stat-label">已完成</span>
-                <span class="stat-value" id="stat-done">0</span>
-                <span class="stat-note" id="stat-done-note">—</span>
-              </article>
-              <article class="stat stat-accent">
-                <span class="stat-label">累计下载</span>
-                <span class="stat-value" id="stat-total">0 B</span>
-                <span class="stat-note" id="stat-total-note">含已移除文件的任务</span>
-              </article>
+            <div class="overview-board">
+              <section class="transfer-card" aria-labelledby="transfer-title">
+                <header><h2 id="transfer-title">下载速率</h2><span class="transfer-status" id="transfer-status">空闲</span></header>
+                <p class="transfer-rate" id="transfer-rate">0 B/s</p>
+                <div class="speed-history" id="speed-history" role="img" aria-label="过去一分钟的下载速率"></div>
+                <div class="transfer-foot"><span>过去 60 秒</span><span>当前记录累计 <strong id="stat-total">0 B</strong></span></div>
+              </section>
+              <section class="summary-card" aria-labelledby="summary-title">
+                <header><h2 id="summary-title">任务统计</h2></header>
+                <dl class="summary-list">
+                  <div><dt><span class="summary-dot"></span>全部任务</dt><dd id="stat-all">0</dd></div>
+                  <div><dt><span class="summary-dot active"></span>正在下载</dt><dd id="stat-active">0</dd></div>
+                  <div><dt><span class="summary-dot complete"></span>已完成</dt><dd id="stat-done">0</dd></div>
+                </dl>
+              </section>
             </div>
-            <section class="panel">
+            <section class="panel" id="recent-tasks" tabindex="0" aria-labelledby="recent-tasks-title">
               <header class="panel-head">
-                <h2 class="panel-title">最近任务</h2>
+                <h2 class="panel-title" id="recent-tasks-title">最近任务</h2>
                 <button class="text-btn" id="goto-downloads" type="button">查看全部</button>
               </header>
-              <div class="job-list" id="recent-list"></div>
-              <p class="panel-empty" id="recent-empty">还没有任务。复制一个下载链接，归流会自动认出它。</p>
+              <div class="job-table" role="table" aria-label="最近任务">
+                <div class="table-head" role="row"><span role="columnheader">文件</span><span role="columnheader">进度</span><span role="columnheader">传输</span><span role="columnheader">状态</span><span role="columnheader">操作</span></div>
+                <div class="job-list" id="recent-list" role="rowgroup"></div>
+              </div>
+              <p class="panel-empty" id="recent-empty">尚无下载任务。可用右上角的「新建任务」添加链接。</p>
             </section>
           </section>
 
           <section class="page" id="page-downloads" hidden>
-            <div class="filters" id="filters">
+            <div class="list-panel" id="download-tasks" tabindex="0" role="region" aria-label="下载任务">
+              <div class="list-toolbar">
+                <div class="download-tools">
+                  <label class="search-field">
+                    <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m12 12 4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    <input id="job-search" type="search" aria-label="搜索任务" placeholder="搜索文件名或链接" />
+                  </label>
+                  <select id="job-category" aria-label="文件分类">
+                    <option value="">全部分类</option><option value="video">视频</option><option value="audio">音频</option>
+                    <option value="image">图片</option><option value="document">文档</option><option value="archive">压缩包</option>
+                    <option value="program">程序</option><option value="other">其他</option>
+                  </select>
+                  <div class="link-tools">
+                    <button class="ghost-btn" id="import-links" type="button">导入</button>
+                    <button class="ghost-btn" id="export-links" type="button" title="导出选中项或当前列表中的链接">导出</button>
+                    <button class="ghost-btn" id="export-collection" type="button" title="将选中项或当前列表中的 HTTP 任务导出为可复用的下载清单">导出清单</button>
+                  </div>
+                  <input id="link-file" type="file" accept=".txt,.urls,text/plain" hidden />
+                </div>
+                <div class="queue-tools">
+                  <span class="field-note" id="queue-state" role="status"></span>
+                  <div class="link-tools">
+                    <button class="ghost-btn" id="queue-toggle" type="button" disabled>暂停队列</button>
+                    <button class="ghost-btn" id="pause-all" type="button">暂停全部任务</button>
+                  </div>
+                </div>
+              </div>
+              <div class="filters" id="filters" aria-label="按状态筛选">
               <button class="chip is-active" type="button" data-filter="all">全部</button>
               <button class="chip" type="button" data-filter="downloading">下载中</button>
               <button class="chip" type="button" data-filter="paused">已暂停</button>
               <button class="chip" type="button" data-filter="completed">已完成</button>
               <button class="chip" type="button" data-filter="error">出错</button>
               <span class="filters-meta" id="list-meta"></span>
-            </div>
+              </div>
             <div class="bulk-bar" id="bulk-bar" hidden>
               <span class="bulk-count" id="bulk-count">已选 0 项</span>
               <button class="ghost-btn" data-bulk="pause" type="button">暂停</button>
@@ -120,8 +156,10 @@
               <button class="ghost-btn danger" data-bulk="remove" type="button">移除</button>
               <button class="text-btn" id="bulk-clear" type="button">取消选择</button>
             </div>
-            <div class="list-panel">
-              <div class="job-list" id="job-list"></div>
+              <div class="job-table" role="table" aria-label="下载任务">
+                <div class="table-head has-pick" role="row"><span role="columnheader" aria-label="选择"></span><span role="columnheader">文件</span><span role="columnheader">进度</span><span role="columnheader">传输</span><span role="columnheader">状态</span><span role="columnheader">操作</span></div>
+                <div class="job-list" id="job-list" role="rowgroup"></div>
+              </div>
               <div class="empty" id="empty-state">
                 <div class="empty-box">
                   <svg class="empty-glyph" viewBox="0 0 48 48" width="34" height="34" aria-hidden="true">
@@ -129,106 +167,353 @@
                     <path d="M10 38h28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
                   </svg>
                   <p class="empty-title" id="empty-title">还没有任务</p>
-                  <p class="empty-text">把一个链接丢进上面的输入框，或直接拖进窗口。</p>
+                  <p class="empty-text">新建任务、导入链接，或把链接拖进窗口。</p>
                 </div>
               </div>
             </div>
           </section>
 
-          <section class="page" id="page-settings" hidden>
-            <div class="settings-grid">
-              <section class="card">
-                <h2 class="card-title">下载</h2>
-                <label class="field">
-                  <span class="field-label">下载目录</span>
-                  <div class="field-row">
-                    <input id="set-dir" type="text" spellcheck="false" />
-                    <button class="ghost-btn pick-btn" id="pick-dir" type="button">浏览</button>
-                  </div>
-                </label>
-                <label class="field">
-                  <span class="field-label">每个任务的连接数 <em>1 – 32</em></span>
-                  <input id="set-connections" type="number" min="1" max="32" />
-                </label>
-                <label class="field">
-                  <span class="field-label">同时下载的任务数 <em>1 – 8</em></span>
-                  <input id="set-concurrent" type="number" min="1" max="8" />
-                </label>
-                <label class="field">
-                  <span class="field-label">全局限速 <em>KB/s，0 为不限速</em></span>
-                  <input id="set-speed-limit" type="number" min="0" step="64" />
-                </label>
-                <label class="check">
-                  <input id="set-autoreveal" type="checkbox" />
-                  <span>下载完成后在资源管理器中显示文件</span>
-                </label>
-              </section>
-
-              <section class="card">
-                <h2 class="card-title">分类目录</h2>
-                <label class="check">
-                  <input id="set-categories" type="checkbox" />
-                  <span>按文件类型存放到子目录</span>
-                </label>
-                <div class="cat-grid">
-                  <label class="cat-item"><span>视频</span><input id="cat-video" type="text" spellcheck="false" /></label>
-                  <label class="cat-item"><span>音频</span><input id="cat-audio" type="text" spellcheck="false" /></label>
-                  <label class="cat-item"><span>图片</span><input id="cat-image" type="text" spellcheck="false" /></label>
-                  <label class="cat-item"><span>文档</span><input id="cat-document" type="text" spellcheck="false" /></label>
-                  <label class="cat-item"><span>压缩包</span><input id="cat-archive" type="text" spellcheck="false" /></label>
-                  <label class="cat-item"><span>程序</span><input id="cat-program" type="text" spellcheck="false" /></label>
-                  <label class="cat-item"><span>其他</span><input id="cat-other" type="text" spellcheck="false" /></label>
+          <section class="page" id="page-inbox" hidden>
+            <div class="panel">
+              <header class="panel-head inbox-head">
+                <div>
+                  <h2>复制的下载链接</h2>
+                  <p>复制符合监听规则的链接后，可在这里集中选择和下载。</p>
                 </div>
-                <p class="field-note">只对没在新建任务里手动指定目录的任务生效；改名后只影响新任务。</p>
-              </section>
-
-              <section class="card">
-                <h2 class="card-title">网络</h2>
-                <label class="field">
-                  <span class="field-label">代理 <em>留空则跟随系统</em></span>
-                  <input id="set-proxy" type="text" spellcheck="false" placeholder="http://127.0.0.1:7890" />
-                </label>
-                <p class="field-note">代理在新建任务时生效；连接数与并发数在下次启动引擎后生效。</p>
-                <div class="field">
-                  <span class="field-label">站点限速 <em>按域名单独限速，与全局限速叠加</em></span>
-                  <div class="site-list" id="site-list"></div>
-                  <div class="site-add">
-                    <input id="site-host" type="text" placeholder="example.com" spellcheck="false" />
-                    <input id="site-kbps" type="number" min="1" step="64" placeholder="KB/s" />
-                    <button class="ghost-btn" id="site-add" type="button">添加</button>
-                  </div>
+                <div class="inbox-actions">
+                  <span id="inbox-summary"></span>
+                  <button id="inbox-select-all" type="button" class="ghost-btn">全选</button>
+                  <button id="inbox-batch" type="button" class="primary-btn">添加所选</button>
                 </div>
-              </section>
-
-              <section class="card">
-                <h2 class="card-title">行为</h2>
-                <label class="check">
-                  <input id="set-clipboard" type="checkbox" />
-                  <span>监视剪贴板，复制下载链接时自动弹出新建任务</span>
-                </label>
-                <p class="field-note">只认以 http:// 或 https:// 开头、带路径且不含空格的地址；同一个链接不会重复弹出。</p>
-                <p class="field-note" id="ingest-state">浏览器接管：检测中…</p>
-                <label class="field">
-                  <span class="field-label">全部任务完成后</span>
-                  <select id="set-after-done">
-                    <option value="">不操作</option>
-                    <option value="shutdown">关机</option>
-                    <option value="sleep">睡眠</option>
-                  </select>
-                </label>
-                <p class="field-note">只剩已完成任务时开始 60 秒倒计时，期间可在底部提示条里取消。</p>
-              </section>
-
-              <section class="card card-about">
-                <h2 class="card-title">关于</h2>
-                <p class="about-line"><span>界面</span><strong id="about-version">—</strong></p>
-                <p class="about-line"><span>引擎</span><strong id="stat-engine">—</strong></p>
-                <p class="about-line"><span>下载器</span><strong>归流 · 分片并发的直链下载</strong></p>
-              </section>
+              </header>
+              <ul id="inbox-list" class="inbox-list" aria-label="收到的下载链接"></ul>
+              <p class="panel-empty" id="inbox-empty">收件箱是空的。</p>
             </div>
-            <div class="settings-foot">
-              <span class="save-state" id="save-state"></span>
-              <button class="primary-btn" id="save-settings" type="button">保存设置</button>
+          </section>
+
+          <section class="page tools-page" id="page-tools" hidden>
+            <nav class="tools-tabs" aria-label="下载工具">
+              <button class="chip is-active" type="button" data-tool="zip" aria-pressed="true">压缩包预览</button>
+              <button class="chip" type="button" data-tool="releases" aria-pressed="false">版本订阅</button>
+              <button class="chip" type="button" data-tool="collections" aria-pressed="false">下载清单</button>
+            </nav>
+
+            <section class="panel tools-panel" id="tool-zip">
+              <header class="panel-head"><h2>从远程 ZIP 选择文件</h2></header>
+              <form class="tools-body" id="zip-preview">
+                <label class="field-label" for="zip-url">ZIP 直链</label>
+                <div class="tool-row"><input id="zip-url" type="url" placeholder="https://…/archive.zip" required spellcheck="false" maxlength="8192" /><button class="primary-btn" id="zip-load" type="submit">读取目录</button></div>
+                <p class="field-note">链接需要支持 HTTP Range。所选文件会按文件名保存到指定目录。</p>
+              </form>
+              <div class="tools-body" id="zip-result" hidden>
+                <label class="field-label" for="zip-search">按文件名筛选</label>
+                <input id="zip-search" type="search" placeholder="搜索压缩包内的文件" />
+                <ul class="tool-list" id="zip-entries" aria-label="可选的 ZIP 文件"></ul>
+                <button class="ghost-btn" id="zip-more" type="button" hidden>显示更多</button>
+                <label class="field-label" for="zip-dir">保存目录</label>
+                <div class="tool-row"><input id="zip-dir" type="text" spellcheck="false" /><button class="ghost-btn" id="zip-pick-dir" type="button">浏览</button></div>
+                <button class="primary-btn" id="zip-download" type="button" disabled>下载所选文件</button>
+              </div>
+              <p class="tools-body connection-note" id="zip-status" role="status"></p>
+            </section>
+
+            <section class="panel tools-panel" id="tool-releases" hidden>
+              <header class="panel-head"><h2>GitHub 版本订阅</h2><button class="ghost-btn" id="release-refresh" type="button">立即检查</button></header>
+              <form class="tools-body" id="release-form">
+                <div class="tool-row">
+                  <label class="field tool-grow"><span class="field-label">公开仓库</span><input id="release-repo" type="text" placeholder="owner/repo 或 GitHub 仓库链接" required maxlength="400" spellcheck="false" /></label>
+                  <label class="field"><span class="field-label">附件平台</span><select id="release-platform"><option value="windows-x64">Windows x64</option><option value="windows-arm64">Windows ARM64</option><option value="linux-x64">Linux x64</option><option value="mac-arm64">macOS ARM64</option><option value="all">全部附件</option></select></label>
+                  <button id="release-add" class="primary-btn" type="submit">保存订阅</button>
+                </div>
+                <p class="field-note">归流运行时每 30 分钟检查正式发行版。选择附件后才加入下载队列。</p>
+              </form>
+              <p class="tools-body connection-note" id="release-status" role="status"></p>
+              <ul class="tool-list" id="release-list" aria-label="GitHub 仓库订阅"></ul>
+            </section>
+
+            <section class="panel tools-panel" id="tool-collections" hidden>
+              <header class="panel-head"><h2>复用一组下载</h2><button class="ghost-btn" id="collection-export" type="button">导出当前任务</button></header>
+              <div class="tools-body">
+                <input type="file" id="collection-file" accept="application/json,.json" hidden />
+                <button class="ghost-btn" id="collection-import" type="button">选择下载清单</button>
+                <p class="field-note">清单包含 HTTP(S) 链接、文件名和相对目录。已保存的 SHA-256 也会一起带上。</p>
+                <div class="tool-collection-result" id="collection-result" hidden>
+                  <ul class="tool-list" id="collection-items" aria-label="下载清单文件"></ul>
+                  <label class="field-label" for="collection-dir">保存根目录</label>
+                  <div class="tool-row"><input id="collection-dir" type="text" spellcheck="false" /><button class="ghost-btn" id="collection-pick-dir" type="button">浏览</button></div>
+                  <button class="primary-btn" id="collection-download" type="button">下载清单</button>
+                </div>
+                <p id="collection-status" class="connection-note" role="status"></p>
+              </div>
+            </section>
+          </section>
+
+          <section class="page settings-page" id="page-settings" hidden>
+            <div class="settings-layout">
+              <div class="settings-tabs" role="tablist" aria-label="设置分组" aria-orientation="vertical">
+                <button class="settings-tab is-active" id="settings-tab-storage" type="button" role="tab" aria-selected="true" aria-controls="settings-storage" data-settings="storage">下载与存储</button>
+                <button class="settings-tab" id="settings-tab-clipboard" type="button" role="tab" aria-selected="false" aria-controls="settings-clipboard" data-settings="clipboard" tabindex="-1">剪贴板监听</button>
+                <button class="settings-tab" id="settings-tab-categories" type="button" role="tab" aria-selected="false" aria-controls="settings-categories" data-settings="categories" tabindex="-1">分类目录</button>
+                <button class="settings-tab" id="settings-tab-presets" type="button" role="tab" aria-selected="false" aria-controls="settings-presets" data-settings="presets" tabindex="-1">下载预设</button>
+                <button class="settings-tab" id="settings-tab-network" type="button" role="tab" aria-selected="false" aria-controls="settings-network" data-settings="network" tabindex="-1">网络与限速</button>
+                <button class="settings-tab" id="settings-tab-browser" type="button" role="tab" aria-selected="false" aria-controls="settings-browser" data-settings="browser" tabindex="-1">浏览器扩展</button>
+                <button class="settings-tab" id="settings-tab-media" type="button" role="tab" aria-selected="false" aria-controls="settings-media" data-settings="media" tabindex="-1">媒体下载</button>
+                <button class="settings-tab" id="settings-tab-trackers" type="button" role="tab" aria-selected="false" aria-controls="settings-trackers" data-settings="trackers" tabindex="-1">BT Tracker</button>
+                <button class="settings-tab" id="settings-tab-remote" type="button" role="tab" aria-selected="false" aria-controls="settings-remote" data-settings="remote" tabindex="-1">远程下载</button>
+                <button class="settings-tab" id="settings-tab-behavior" type="button" role="tab" aria-selected="false" aria-controls="settings-behavior" data-settings="behavior" tabindex="-1">队列与行为</button>
+                <button class="settings-tab" id="settings-tab-about" type="button" role="tab" aria-selected="false" aria-controls="settings-about" data-settings="about" tabindex="-1">关于归流</button>
+              </div>
+
+              <div class="settings-workspace">
+                <div class="settings-scroll" id="settings-scroll">
+                  <section class="settings-panel" id="settings-storage" role="tabpanel" aria-labelledby="settings-tab-storage">
+                    <h2>下载与存储</h2>
+                    <section class="setting-card">
+                      <h3>保存位置</h3>
+                      <div class="field">
+                        <label class="field-label" for="set-dir">下载目录</label>
+                        <div class="field-row">
+                          <input id="set-dir" type="text" spellcheck="false" />
+                          <button class="ghost-btn" id="pick-dir" type="button">浏览</button>
+                        </div>
+                      </div>
+                      <label class="setting-switch"><span>完成后在资源管理器中显示文件</span><input id="set-autoreveal" type="checkbox" role="switch" /></label>
+                    </section>
+                    <section class="setting-card">
+                      <h3>并发与限速</h3>
+                      <div class="setting-grid">
+                        <label class="field"><span class="field-label">每任务连接数</span><input id="set-connections" type="number" min="1" max="32" /></label>
+                        <label class="field"><span class="field-label">同时下载数</span><input id="set-concurrent" type="number" min="1" max="8" /></label>
+                        <label class="field"><span class="field-label">全局限速 <em>KB/s</em></span><input id="set-speed-limit" type="number" min="0" /></label>
+                      </div>
+                      <p class="field-note">限速填 0 表示不限。</p>
+                    </section>
+                  </section>
+
+                  <section class="settings-panel" id="settings-categories" role="tabpanel" aria-labelledby="settings-tab-categories" hidden>
+                    <h2>分类目录</h2>
+                    <section class="setting-card">
+                      <label class="setting-switch"><span>按文件类型存入子目录</span><input id="set-categories" type="checkbox" role="switch" /></label>
+                      <div class="cat-grid">
+                        <label class="cat-item"><span>视频</span><input id="cat-video" type="text" spellcheck="false" /></label>
+                        <label class="cat-item"><span>音频</span><input id="cat-audio" type="text" spellcheck="false" /></label>
+                        <label class="cat-item"><span>图片</span><input id="cat-image" type="text" spellcheck="false" /></label>
+                        <label class="cat-item"><span>文档</span><input id="cat-document" type="text" spellcheck="false" /></label>
+                        <label class="cat-item"><span>压缩包</span><input id="cat-archive" type="text" spellcheck="false" /></label>
+                        <label class="cat-item"><span>程序</span><input id="cat-program" type="text" spellcheck="false" /></label>
+                        <label class="cat-item"><span>其他</span><input id="cat-other" type="text" spellcheck="false" /></label>
+                      </div>
+                      <p class="field-note">归类适用于未手动指定目录的新任务。</p>
+                    </section>
+                  </section>
+
+                  <section class="settings-panel" id="settings-presets" role="tabpanel" aria-labelledby="settings-tab-presets" hidden>
+                    <h2>下载预设</h2>
+                    <section class="setting-card">
+                      <div class="setting-card-head">
+                        <h3>HTTP(S) 下载规则</h3>
+                        <button class="ghost-btn" id="preset-add" type="button">添加规则</button>
+                      </div>
+                      <p class="field-note">按列表从上往下匹配第一条规则。站点和后缀留空时匹配任意值。手动指定的保存目录优先。</p>
+                      <div class="preset-list" id="preset-list"></div>
+                      <p class="field-note">启用 SHA-256 后会查找同目录的校验文件，结果显示在任务详情。支持 .sha256、.sha256sum 和 SHA256SUMS。</p>
+                    </section>
+                  </section>
+
+                  <section class="settings-panel" id="settings-clipboard" role="tabpanel" aria-labelledby="settings-tab-clipboard" hidden>
+                    <h2>剪贴板监听</h2>
+                    <section class="setting-card">
+                      <label class="setting-switch">
+                        <span><strong>自动收录到下载收件箱</strong><small>识别下方的文件后缀和磁力链接。</small></span>
+                        <input id="set-clipboard" type="checkbox" role="switch" />
+                      </label>
+                    </section>
+                    <section class="setting-card suffix-card">
+                      <div class="setting-card-head">
+                        <label class="field-label" for="clipboard-suffixes">允许监听的文件后缀</label>
+                        <button class="ghost-btn" id="clipboard-defaults" type="button">恢复默认</button>
+                      </div>
+                      <textarea id="clipboard-suffixes" rows="6" maxlength="8192" spellcheck="false" aria-describedby="clipboard-help" placeholder="zip  exe  tar.gz"></textarea>
+                      <div class="suffix-foot">
+                        <p class="field-note" id="clipboard-help">用空格、逗号或换行分隔，例如 zip、.pdf、tar.gz。留空时仅识别磁力链接。</p>
+                        <output id="clipboard-count" for="clipboard-suffixes"></output>
+                      </div>
+                    </section>
+                  </section>
+
+                  <section class="settings-panel" id="settings-network" role="tabpanel" aria-labelledby="settings-tab-network" hidden>
+                    <h2>网络与接管</h2>
+                    <section class="setting-card">
+                      <h3>代理</h3>
+                      <label class="field"><span class="field-label">代理地址 <em>留空跟随系统</em></span><input id="set-proxy" type="text" spellcheck="false" placeholder="http://127.0.0.1:7890" /></label>
+                    </section>
+                    <section class="setting-card">
+                      <h3>站点规则</h3>
+                      <div class="site-list" id="site-list"></div>
+                      <div class="site-add">
+                        <input id="site-host" aria-label="站点域名" type="text" placeholder="example.com" spellcheck="false" />
+                        <input id="site-kbps" aria-label="站点限速 KB/s" type="number" min="0" placeholder="KB/s" />
+                        <input id="site-connections" aria-label="站点每任务连接数上限" type="number" min="0" max="32" placeholder="连接数" />
+                        <button class="ghost-btn" id="site-add" type="button">添加</button>
+                      </div>
+                      <p class="field-note">0 或留空表示不限。连接数在首次探测文件时生效。</p>
+                    </section>
+                  </section>
+
+                  <section class="settings-panel" id="settings-browser" role="tabpanel" aria-labelledby="settings-tab-browser" hidden>
+                    <h2>浏览器扩展</h2>
+                    <section class="setting-card">
+                      <h3>添加归流扩展</h3>
+                      <p class="field-note">扩展可接管浏览器下载，并在网页可下载资源旁显示「使用归流下载」。</p>
+                      <div class="extension-actions">
+                        <button class="primary-btn" id="extension-chrome" type="button" disabled>打开 Chrome 扩展页</button>
+                        <button class="ghost-btn" id="extension-edge" type="button" disabled>打开 Edge 扩展页</button>
+                      </div>
+                      <p class="field-note" id="extension-setup-note" role="status">正在检测浏览器和扩展目录…</p>
+                    </section>
+                    <section class="setting-card" id="bundled-extension" hidden>
+                      <h3>从安装目录加载</h3>
+                      <ol class="extension-steps">
+                        <li>在浏览器扩展页开启「开发者模式」。</li>
+                        <li>点「加载已解压的扩展程序」，粘贴下面的目录并确认。</li>
+                      </ol>
+                      <label class="field-label" for="extension-folder">归流扩展目录</label>
+                      <div class="extension-actions">
+                        <input id="extension-folder" type="text" readonly />
+                        <button class="ghost-btn" id="copy-extension-folder" type="button">复制目录</button>
+                      </div>
+                      <p class="field-note">用此目录安装过的扩展，更新归流后可在浏览器中点「重新加载」。</p>
+                    </section>
+                    <section class="setting-card">
+                      <h3>浏览器连接</h3>
+                      <p class="connection-note" id="ingest-state">正在检测浏览器接管…</p>
+                    </section>
+                  </section>
+
+                  <section class="settings-panel" id="settings-media" role="tabpanel" aria-labelledby="settings-tab-media" hidden>
+                    <h2>媒体下载</h2>
+                    <section class="setting-card">
+                      <h3>本机工具</h3>
+                      <dl class="about-grid" id="media-tools"><dt>yt-dlp</dt><dd id="media-ytdlp">正在检测…</dd><dt>FFmpeg</dt><dd id="media-ffmpeg">正在检测…</dd><dt>JS 运行时</dt><dd id="media-js">正在检测…</dd></dl>
+                      <p class="field-note">归流用 yt-dlp 解析和下载，用 FFmpeg 合并音视频。YouTube 通常还需要 Node.js 或 Deno。</p>
+                      <p class="field-note">工具可放入系统 PATH，或放在 <code>%LOCALAPPDATA%\GuiLiuMedia\bin</code>。</p>
+                      <button class="ghost-btn" id="refresh-media-tools" type="button">重新检测</button>
+                    </section>
+                  </section>
+
+                  <section class="settings-panel" id="settings-trackers" role="tabpanel" aria-labelledby="settings-tab-trackers" hidden>
+                    <h2>BT Tracker</h2>
+                    <section class="setting-card">
+                      <h3>全局补充 Tracker</h3>
+                      <label class="field"><span class="field-label">每行一个 HTTP(S) 或 UDP 地址</span>
+                        <textarea id="global-trackers" rows="7" spellcheck="false" placeholder="udp://tracker.example.com:6969/announce"></textarea>
+                      </label>
+                      <div class="extension-actions">
+                        <button class="ghost-btn" type="button" data-tracker-source="ngosang">导入 ngosang 精选</button>
+                        <button class="ghost-btn" type="button" data-tracker-source="xiu2">导入 XIU2 精选</button>
+                      </div>
+                      <p class="field-note" id="tracker-import-status" role="status"></p>
+                      <label class="setting-switch"><span><strong>为无 Tracker 的公开磁力补充元数据来源</strong><small>等待约 8 秒后，将磁力哈希提交到补充 Tracker。仅用于公开资源。</small></span><input type="checkbox" role="switch" id="bt-bootstrap" /></label>
+                      <p class="field-note">导入会合并并去重。已确认的私有种子使用自带的 Tracker。</p>
+                    </section>
+                    <section class="setting-card">
+                      <h3>BT 网络</h3>
+                      <label class="field"><span class="field-label">TCP / UDP 监听端口</span><input id="bt-port" type="number" min="0" max="65535" value="51413" /></label>
+                      <p class="field-note">填 0 让系统分配。指定端口不可用时，归流会尝试临时端口。</p>
+                      <label class="setting-switch"><span>启用 IPv6</span><input id="bt-ipv6" type="checkbox" role="switch" checked /></label>
+                      <label class="setting-switch"><span>通过 UPnP 自动映射 BT 端口</span><input id="bt-mapping" type="checkbox" role="switch" /></label>
+                      <p class="field-note">端口、IPv6 和映射设置在下次启动 BT 引擎时生效。</p>
+                      <p class="connection-note" id="bt-network-state" role="status"></p>
+                      <button class="text-btn" id="bt-network-refresh" type="button">刷新网络状态</button>
+                    </section>
+                  </section>
+
+                  <section class="settings-panel" id="settings-remote" role="tabpanel" aria-labelledby="settings-tab-remote" hidden>
+                    <h2>远程下载</h2>
+                    <form class="setting-card" id="remote-form">
+                      <h3>JSON-RPC 服务</h3>
+                      <label class="setting-switch"><span>启用远程控制</span><input id="remote-enabled" type="checkbox" role="switch" /></label>
+                      <label class="setting-switch"><span>允许局域网或 VPN 内设备连接</span><input id="remote-lan" type="checkbox" role="switch" /></label>
+                      <label class="field"><span class="field-label">监听端口</span><input id="remote-port" type="number" min="1024" max="65535" value="16800" required /></label>
+                      <p class="field-note">提供 aria2 常用 JSON-RPC 方法。局域网监听使用 HTTP。</p>
+                      <div class="extension-actions"><button class="primary-btn" id="remote-save" type="submit">应用远程设置</button></div>
+                      <p class="connection-note" id="remote-state" role="status">正在读取远程设置…</p>
+                    </form>
+                    <section class="setting-card" id="remote-credentials" hidden>
+                      <h3>连接信息</h3>
+                      <label class="field-label" for="remote-endpoint">RPC 地址</label>
+                      <div class="extension-actions">
+                        <select id="remote-endpoint"></select>
+                        <button class="ghost-btn" type="button" id="remote-copy-url">复制地址</button>
+                      </div>
+                      <label class="field-label" for="remote-secret">RPC 密钥</label>
+                      <div class="extension-actions">
+                        <input id="remote-secret" type="password" readonly />
+                        <button class="ghost-btn" type="button" id="remote-reveal" aria-pressed="false">显示</button>
+                        <button class="ghost-btn" type="button" id="remote-copy-secret">复制密钥</button>
+                        <button class="ghost-btn" type="button" id="remote-rotate">换新密钥</button>
+                      </div>
+                      <p class="field-note">客户端密钥栏填写原值。直接发 JSON-RPC 时，首个参数使用 <code>token:密钥</code>。</p>
+                    </section>
+                    <section class="setting-card" id="remote-phone">
+                      <h3>手机投递</h3>
+                      <p class="field-note">保存允许局域网连接的远程设置后，在上方选一个手机能访问的地址。手机和电脑需要能在同一局域网中互访。</p>
+                      <div class="extension-actions">
+                        <button class="primary-btn" id="phone-pair" type="button" disabled>生成手机配对码</button>
+                        <button class="ghost-btn" id="phone-revoke" type="button" disabled>撤销全部手机会话</button>
+                      </div>
+                      <div id="phone-code" class="phone-code" hidden>
+                        <img id="phone-qr" width="200" height="200" alt="手机投递配对二维码" />
+                        <div>
+                          <p>用手机相机扫码。二维码五分钟内只能使用一次。</p>
+                          <button class="ghost-btn" id="phone-copy" type="button">复制配对链接</button>
+                        </div>
+                      </div>
+                      <p class="connection-note" id="phone-state" role="status"></p>
+                    </section>
+                  </section>
+
+                  <section class="settings-panel" id="settings-behavior" role="tabpanel" aria-labelledby="settings-tab-behavior" hidden>
+                    <h2>队列与行为</h2>
+                    <section class="setting-card">
+                      <h3>每日派发时段</h3>
+                      <div class="setting-grid two-fields">
+                        <label class="field"><span class="field-label">开始派发</span><input id="queue-start" type="time" /></label>
+                        <label class="field"><span class="field-label">停止派发</span><input id="queue-end" type="time" /></label>
+                      </div>
+                      <p class="field-note">按本机时间，可跨午夜。都留空表示不限时段。时段结束后，进行中的下载会继续。</p>
+                    </section>
+                    <section class="setting-card">
+                      <h3>任务结束后</h3>
+                      <label class="field">
+                        <span class="field-label">全部任务完成后</span>
+                        <select id="set-after-done"><option value="">不操作</option><option value="shutdown">关机</option><option value="sleep">睡眠</option></select>
+                      </label>
+                      <p class="field-note">关机或睡眠前有 60 秒可取消。</p>
+                      <label class="setting-switch"><span>完成或出错时播放系统提示音</span><input id="set-event-sounds" type="checkbox" role="switch" /></label>
+                    </section>
+                    <section class="setting-card">
+                      <h3>Windows 托盘</h3>
+                      <label class="setting-switch"><span>登录 Windows 后启动到托盘</span><input id="set-autostart" type="checkbox" role="switch" disabled /></label>
+                      <p class="field-note">关闭窗口会继续下载。右键托盘图标可退出。</p>
+                    </section>
+                  </section>
+
+                  <section class="settings-panel" id="settings-about" role="tabpanel" aria-labelledby="settings-tab-about" hidden>
+                    <h2>关于归流</h2>
+                    <section class="setting-card">
+                      <dl class="about-grid">
+                        <dt>桌面版本</dt><dd id="about-version">—</dd>
+                        <dt>下载引擎</dt><dd id="stat-engine">—</dd>
+                      </dl>
+                    </section>
+                  </section>
+                </div>
+                <footer class="settings-foot" id="settings-foot">
+                  <span class="save-state" id="save-state" role="status"></span>
+                  <button class="primary-btn" id="save-settings" type="button">保存设置</button>
+                </footer>
+              </div>
             </div>
           </section>
         </div>
@@ -237,7 +522,6 @@
           <span id="stat-count">0 个任务</span>
           <span id="stat-speed"></span>
           <span class="spacer"></span>
-          <span id="stat-version"></span>
         </footer>
       </div>
 
@@ -248,6 +532,7 @@
         <button class="ghost-btn" id="power-cancel" type="button">取消</button>
       </div>
 
+      <div class="context-menu" id="context-menu" role="menu" aria-label="下载操作" hidden></div>
       <div class="modal-backdrop" id="new-task-backdrop" hidden></div>
       <section class="modal" id="new-task" role="dialog" aria-modal="true" aria-labelledby="new-task-title" hidden>
         <header class="modal-head">
@@ -259,8 +544,8 @@
         <div class="modal-body">
           <p class="source-note" id="new-task-source" hidden>从剪贴板识别到链接</p>
           <div class="form">
-            <label class="form-row form-row-top" for="new-url">
-              <span class="form-label">链接</span>
+            <div class="form-row form-link">
+              <label class="form-label" for="new-url">下载链接</label>
               <div class="form-control">
                 <div class="field-row">
                   <textarea
@@ -274,13 +559,19 @@
                 </div>
                 <div class="torrent-row">
                   <button class="ghost-btn" id="paste-new-url" type="button" title="从剪贴板粘贴">粘贴</button>
+                  <button class="ghost-btn" id="new-zip-preview" type="button" hidden>预览 ZIP</button>
                   <button class="ghost-btn" id="pick-torrent" type="button">选种子文件…</button>
                   <span class="torrent-pick" id="torrent-pick" hidden></span>
                   <input type="file" id="torrent-file" accept=".torrent,application/x-bittorrent" hidden />
                 </div>
                 <p class="probe-info" id="probe-info" hidden></p>
+                <div class="capture-options" id="capture-options" hidden>
+                  <span id="capture-match"></span>
+                  <button id="capture-open" class="ghost-btn" type="button" hidden>打开已有文件</button>
+                  <button id="capture-recover" class="ghost-btn" type="button" hidden>验证并继续</button>
+                </div>
               </div>
-            </label>
+            </div>
             <label class="form-row" for="new-file-name" id="file-name-row">
               <span class="form-label">文件名</span>
               <div class="form-control">
@@ -296,28 +587,50 @@
                 </div>
               </div>
             </label>
+            <label class="form-row" id="new-trackers-row" for="new-trackers" hidden>
+              <span class="form-label">补充 Tracker</span>
+              <span class="form-control"><textarea id="new-trackers" rows="2" spellcheck="false" placeholder="每行一个地址，可留空"></textarea></span>
+            </label>
+            <label class="form-row" id="new-public-magnet-row" hidden>
+              <span class="form-label">公开磁力</span>
+              <span class="form-control"><span class="inline-check"><input id="new-public-magnet" type="checkbox" /> 允许用补充 Tracker 获取元数据</span></span>
+            </label>
+            <label class="form-row" id="new-select-files-row" hidden>
+              <span class="form-label">文件选择</span>
+              <span class="form-control"><span class="inline-check"><input id="new-select-files" type="checkbox" /> 获取种子清单后先选文件</span></span>
+            </label>
+            <div class="form-row" id="seed-picker-row" hidden>
+              <span class="form-label">种子文件</span>
+              <div class="form-control" id="seed-picker" hidden></div>
+            </div>
+            <div class="form-grid">
             <label class="form-row" for="new-connections" id="connections-row">
               <span class="form-label">连接数</span>
               <div class="form-control">
                 <input id="new-connections" type="number" min="1" max="32" />
-                <p class="form-hint">支持分段时按连接数并发拉取，单段不少于 1 MB。</p>
               </div>
             </label>
             <label class="form-row" for="new-priority">
               <span class="form-label">优先级</span>
               <div class="form-control">
                 <select id="new-priority">
-                  <option value="high">高 · 排队时先下载</option>
+                  <option value="high">高</option>
                   <option value="normal" selected>普通</option>
-                  <option value="low">低 · 让出并发名额</option>
+                  <option value="low">低</option>
                 </select>
               </div>
             </label>
+            <label class="form-row" for="new-start-at">
+              <span class="form-label">定时开始</span>
+              <div class="form-control"><input id="new-start-at" type="datetime-local" /></div>
+            </label>
+            </div>
           </div>
         </div>
         <footer class="modal-foot">
           <span class="save-state" id="new-task-hint"></span>
           <button class="ghost-btn" id="cancel-new-task" type="button">取消</button>
+          <button class="ghost-btn" id="later-new-task" type="button">稍后下载</button>
           <button class="primary-btn" id="start-new-task" type="button">开始下载</button>
         </footer>
       </section>
@@ -336,6 +649,42 @@
             <span class="job-status" id="detail-status"><span class="job-status-text">—</span></span>
           </div>
           <dl class="detail-grid" id="detail-grid"></dl>
+          <div class="workbench-recovery" id="file-recovery" hidden>
+            <h3>找回文件</h3>
+            <div class="tool-row">
+              <button class="ghost-btn" type="button" id="file-index">登记当前文件指纹</button>
+              <button class="ghost-btn" type="button" id="file-locate" hidden>在目录中查找…</button>
+            </div>
+            <p class="field-note" id="file-recovery-status" role="status"></p>
+            <div class="tool-row" id="file-match" hidden>
+              <select id="file-match-path" aria-label="匹配的文件"></select>
+              <button class="primary-btn" type="button" id="file-relink">使用这个位置</button>
+            </div>
+          </div>
+          <form class="field" id="refresh-job-url" hidden>
+            <label class="field-label" for="replacement-url">刷新下载链接</label>
+            <div class="field-row">
+              <input id="replacement-url" type="url" required placeholder="粘贴新的 HTTP(S) 地址" spellcheck="false" />
+              <button class="ghost-btn" id="replace-url" type="submit">验证并替换</button>
+            </div>
+            <p class="field-note" id="replacement-status" role="status"></p>
+          </form>
+          <form class="field" id="torrent-selection" hidden>
+            <p class="field-label">选择要下载的文件</p>
+            <div id="job-file-picker" hidden></div>
+            <p class="field-note" id="torrent-selection-state" role="status"></p>
+            <div><button class="primary-btn" id="confirm-torrent-selection" type="submit" disabled>下载所选</button></div>
+          </form>
+          <form class="field" id="edit-job-trackers" hidden>
+            <label class="field-label" for="job-trackers">本任务补充 Tracker</label>
+            <textarea id="job-trackers" rows="3" spellcheck="false" placeholder="每行一个地址，可留空"></textarea>
+            <label class="setting-switch" id="job-public-magnet-row" hidden><span><strong>用补充 Tracker 获取元数据</strong><small>仅用于公开磁力。会向补充 Tracker 提交该磁力的哈希。</small></span><input id="job-public-magnet" type="checkbox" /></label>
+            <div class="extension-actions">
+              <button class="ghost-btn" id="import-job-trackers" type="button">导入 ngosang 精选</button>
+              <button class="ghost-btn" id="save-job-trackers" type="submit">保存 Tracker</button>
+            </div>
+            <p class="field-note" id="job-trackers-status" role="status"></p>
+          </form>
           <div class="detail-seg-head" id="detail-seg-head">
             <span>分段</span>
             <span id="detail-seg-summary"></span>

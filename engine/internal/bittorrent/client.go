@@ -7,6 +7,7 @@ package bittorrent
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/netip"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
+	"guiliu/engine/internal/config"
 )
 
 // Client owns the underlying torrent client and the directories it writes to.
@@ -25,16 +27,22 @@ type Client struct {
 	// value wins.
 	dataDir func() string
 	metaDir string // where .torrent copies are kept
+	network func() config.BTNetwork
 
-	mu  sync.Mutex
-	cl  *torrent.Client
-	err error
+	mu            sync.Mutex
+	cl            *torrent.Client
+	listen        NetworkStatus
+	stopNodeCache func()
 }
 
 // New returns a client that stores payload under dataDir() and bookkeeping
 // under metaDir. Nothing is started until the first Add call.
 func New(dataDir func() string, metaDir string) *Client {
-	return &Client{dataDir: dataDir, metaDir: metaDir}
+	return NewWithNetwork(dataDir, metaDir, config.DefaultBTNetwork)
+}
+
+func NewWithNetwork(dataDir func() string, metaDir string, network func() config.BTNetwork) *Client {
+	return &Client{dataDir: dataDir, metaDir: metaDir, network: network}
 }
 
 // DataDir reports the directory torrent payload lands in.
@@ -52,34 +60,38 @@ func (c *Client) handle() (*torrent.Client, error) {
 	if c.cl != nil {
 		return c.cl, nil
 	}
-	if c.err != nil {
-		return nil, c.err
-	}
-	if err := os.MkdirAll(c.DataDir(), 0o755); err != nil {
-		c.err = fmt.Errorf("prepare torrent data dir: %w", err)
-		return nil, c.err
+	dir := c.DataDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("prepare torrent data dir: %w", err)
 	}
 	if err := os.MkdirAll(c.metaDir, 0o755); err != nil {
-		c.err = fmt.Errorf("prepare torrent meta dir: %w", err)
-		return nil, c.err
+		return nil, fmt.Errorf("prepare torrent meta dir: %w", err)
 	}
 
-	cfg := torrent.NewDefaultClientConfig()
-	cfg.DataDir = c.DataDir()
-	cfg.Seed = false // seeding is the user's call, not ours
-	cfg.NoDefaultPortForwarding = true
-	cfg.ListenPort = 0 // let the OS pick; avoids clashing with other clients
-	cfg.DisableIPv6 = true
-	cfg.EstablishedConnsPerTorrent = 40
-	cfg.HalfOpenConnsPerTorrent = 20
-
-	cl, err := torrent.NewClient(cfg)
+	cl, status, err := startNetwork(dir, c.network())
 	if err != nil {
-		c.err = fmt.Errorf("start bittorrent client: %w", err)
-		return nil, c.err
+		return nil, fmt.Errorf("start bittorrent client: %w", err)
 	}
+	c.listen = status
 	c.cl = cl
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	c.loadDHTNodes(cl)
+	go func() {
+		defer close(done)
+		c.keepDHTNodes(ctx, cl)
+	}()
+	c.stopNodeCache = func() { cancel(); <-done }
 	return cl, nil
+}
+
+// AddMetainfo adds a torrent with verified metadata already in memory.
+func (c *Client) AddMetainfo(meta *metainfo.MetaInfo) (*torrent.Torrent, error) {
+	cl, err := c.handle()
+	if err != nil {
+		return nil, err
+	}
+	return cl.AddTorrent(meta)
 }
 
 // AddMagnet registers a magnet link and returns its torrent handle. The
@@ -174,9 +186,12 @@ func (c *Client) SeedPath(infoHash string) string {
 func (c *Client) Close() {
 	c.mu.Lock()
 	cl := c.cl
+	stopNodeCache := c.stopNodeCache
 	c.cl = nil
+	c.stopNodeCache = nil
 	c.mu.Unlock()
 	if cl != nil {
+		stopNodeCache()
 		cl.Close()
 	}
 }

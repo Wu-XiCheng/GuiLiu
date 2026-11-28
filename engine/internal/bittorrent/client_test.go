@@ -95,7 +95,7 @@ func TestDownloadFromLocalSeed(t *testing.T) {
 	leech.DownloadAll()
 
 	deadline := time.Now().Add(45 * time.Second)
-	for leech.BytesMissing() > 0 {
+	for !leech.Complete().Bool() {
 		if time.Now().After(deadline) {
 			t.Fatalf("download stalled at %d/%d bytes", leech.BytesCompleted(), leech.Length())
 		}

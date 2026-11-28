@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -70,6 +71,45 @@ func authed(t *testing.T, method, url, body string) *http.Request {
 	}
 	r.Header.Set("X-Guiliu-Token", testToken)
 	return r
+}
+
+func TestIngestAcceptsBrowserResourceAndLegacyLink(t *testing.T) {
+	s := New(nil, nil, testToken, "0.1.0", nil)
+	handler := s.ingestRoutes()
+	for _, tc := range []struct {
+		body   string
+		origin string
+		status int
+		want   ingestRequest
+	}{
+		{`{"url":"https://example.com/report?download=1","fileName":"季度报告.pdf"}`, "chrome-extension://example", http.StatusAccepted, ingestRequest{URL: "https://example.com/report?download=1", FileName: "季度报告.pdf"}},
+		{`{"url":"https://example.com/demo.zip"}`, "chrome-extension://example", http.StatusAccepted, ingestRequest{URL: "https://example.com/demo.zip"}},
+		{`{"urls":["https://example.com/a.zip","https://example.com/b.zip"]}`, "chrome-extension://example", http.StatusAccepted, ingestRequest{URLs: []string{"https://example.com/a.zip", "https://example.com/b.zip"}}},
+		{`{"urls":["https://example.com/a.zip","https://example.com/stream"],"mediaUrls":["https://example.com/stream"]}`, "chrome-extension://example", http.StatusAccepted, ingestRequest{URLs: []string{"https://example.com/a.zip", "https://example.com/stream"}, MediaURLs: []string{"https://example.com/stream"}}},
+		{`{"url":"https://example.com/a.zip","mediaUrls":["https://example.com/unrelated"]}`, "chrome-extension://example", http.StatusBadRequest, ingestRequest{}},
+		{`{"urls":["https://example.com/a.zip","file:///private"]}`, "chrome-extension://example", http.StatusBadRequest, ingestRequest{}},
+		{`{"url":"https://example.com/demo.zip"}`, "https://example.com", http.StatusForbidden, ingestRequest{}},
+		{`{"url":"https:///demo.zip"}`, "chrome-extension://example", http.StatusBadRequest, ingestRequest{}},
+		{`{"url":"https://example.com/demo.zip","fileName":"../demo.zip"}`, "chrome-extension://example", http.StatusBadRequest, ingestRequest{}},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/ingest", strings.NewReader(tc.body))
+		req.Header.Set("Origin", tc.origin)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		if response.Code != tc.status {
+			t.Fatalf("ingest %s: status %d, want %d", tc.body, response.Code, tc.status)
+		}
+		select {
+		case got := <-s.ingest:
+			if tc.status != http.StatusAccepted || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("ingest %s: queued %+v, want %+v", tc.body, got, tc.want)
+			}
+		default:
+			if tc.status == http.StatusAccepted {
+				t.Fatalf("ingest %s: link was not queued", tc.body)
+			}
+		}
+	}
 }
 
 func TestAuthIsRequired(t *testing.T) {

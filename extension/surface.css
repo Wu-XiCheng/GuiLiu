@@ -1,0 +1,75 @@
+:root {
+  color-scheme: light;
+  --workspace: #eef3f5;
+  --surface: #fff;
+  --line: #d9e3e9;
+  --ink: #192a38;
+  --muted: #526575;
+  --accent: #0b7468;
+}
+
+* { box-sizing: border-box; }
+body { background: var(--workspace); color: var(--ink); font: 13px/1.5 "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+h1 { font-weight: 700; }
+p { color: var(--muted); }
+button, textarea { font: inherit; color: inherit; }
+button {
+  padding: 5px 9px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+button:enabled:hover { background: #eef7f5; border-color: #99bdb4; }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 2px solid #247f8c; outline-offset: 2px; }
+[data-error="true"], .state.bad { color: #b03646; }
+
+.popup { width: 365px; margin: 0; padding: 13px; }
+.popup header, .popup footer, .popup li, .settings { display: flex; align-items: center; gap: 8px; }
+.popup header { justify-content: space-between; gap: 6px; margin-bottom: 10px; }
+.popup h1 { margin: 0; font-size: 16px; }
+.popup #summary { margin: 9px 1px 5px; font-size: 12px; }
+.settings, .popup footer { flex-wrap: wrap; }
+.settings { padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 11.5px; }
+.settings label { display: flex; align-items: center; gap: 4px; }
+.settings input, .popup li input { margin: 0; accent-color: var(--accent); }
+.settings button { margin-left: auto; }
+.popup ul {
+  margin: 0 0 9px;
+  padding: 0;
+  list-style: none;
+  max-height: 310px;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.popup ul:empty { display: none; }
+.popup li { padding: 8px 9px; }
+.popup li + li { border-top: 1px solid #e7eef2; }
+.popup li > div { flex: 1; min-width: 0; }
+.popup li strong, .popup li span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.popup li span { color: var(--muted); font-size: 11px; }
+.popup li button { color: var(--accent); }
+#send-batch, .options button[type="submit"] { background: var(--accent); color: #fff; border-color: var(--accent); }
+#send-batch:enabled:hover, .options button[type="submit"]:hover { background: #095c55; }
+.state { margin: 0; font-size: 11.5px; }
+.state:not(:empty) { flex-basis: 100%; }
+
+.options { margin: 30px auto; max-width: 720px; padding: 0 16px; }
+.options h1 { font-size: 25px; margin: 0; }
+.options > p { margin: 5px 0 15px; }
+.options form { padding: 16px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+.options label { display: block; font-weight: 650; }
+.options textarea + label { margin-top: 17px; }
+.options form p { margin: 3px 0 6px; }
+.options textarea {
+  display: block; width: 100%; min-height: 63px; padding: 8px 10px;
+  border: 1px solid var(--line); background: #f9fbfc; border-radius: 7px;
+  font: 13px/1.6 "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
+  resize: vertical;
+}
+.options button { margin: 13px 5px 0 0; }
+.options #status { margin-top: 8px; }

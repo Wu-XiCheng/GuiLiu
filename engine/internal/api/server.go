@@ -11,6 +11,8 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,29 +33,48 @@ type Server struct {
 	ln  net.Listener
 
 	// ingest carries links posted by the browser extension to the SSE stream.
-	ingest    chan string
+	ingest    chan ingestRequest
 	ingestSrv *http.Server
 	ingestLn  net.Listener
 	// ingestErr records why the fixed extension port is not ours. A second
 	// Guiliu instance (or a leftover engine) holding it used to fail silently:
 	// the extension then posts to an engine no UI is listening to.
-	mu        sync.Mutex
-	ingestErr error
+	mu            sync.Mutex
+	ingestErr     error
+	remoteMu      sync.Mutex
+	remoteSrv     *http.Server
+	remoteErr     string
+	phone         phoneState
+	releases      *releaseMonitor
+	releaseCancel context.CancelFunc
 }
 
 // IngestPort is where the browser extension posts links. It is fixed because an
 // extension cannot read the random API port.
 const IngestPort = 17890
 
+type ingestRequest struct {
+	URL       string   `json:"url,omitempty"`
+	SourceURL string   `json:"sourceUrl,omitempty"`
+	URLs      []string `json:"urls,omitempty"`
+	FileName  string   `json:"fileName,omitempty"`
+	MediaURLs []string `json:"mediaUrls,omitempty"`
+}
+
 // New creates the API server. token authenticates every request.
 func New(mgr *download.Manager, settings *config.Store, token, version string, onShutdown func()) *Server {
+	var releases *releaseMonitor
+	if settings != nil {
+		releases = newReleaseMonitor(settings.DataDir())
+	}
 	return &Server{
 		mgr:        mgr,
 		settings:   settings,
 		token:      token,
 		version:    version,
 		onShutdown: onShutdown,
-		ingest:     make(chan string, 16),
+		ingest:     make(chan ingestRequest, 16),
+		releases:   releases,
 	}
 }
 
@@ -68,6 +89,11 @@ func (s *Server) Start() (int, error) {
 		Handler:           s.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	if s.releases != nil {
+		releaseCtx, cancel := context.WithCancel(context.Background())
+		s.releaseCancel = cancel
+		go s.releases.run(releaseCtx)
+	}
 	go func() {
 		if err := s.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("guiliu: api server: %v", err)
@@ -80,6 +106,15 @@ func (s *Server) Start() (int, error) {
 func (s *Server) Stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	if s.releaseCancel != nil {
+		s.releaseCancel()
+	}
+	s.remoteMu.Lock()
+	if s.remoteSrv != nil {
+		_ = s.remoteSrv.Close()
+		s.remoteSrv = nil
+	}
+	s.remoteMu.Unlock()
 	if s.ingestSrv != nil {
 		_ = s.ingestSrv.Shutdown(ctx)
 	}
@@ -157,39 +192,93 @@ func (s *Server) ingestLink(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "use POST")
 		return
 	}
-	var in struct {
-		URL string `json:"url"`
-	}
+	var in ingestRequest
 	if err := decodeJSON(w, r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	link := strings.TrimSpace(in.URL)
-	if !strings.HasPrefix(link, "http://") && !strings.HasPrefix(link, "https://") {
-		writeErr(w, http.StatusBadRequest, "only http(s) links are accepted")
+	in.URL = strings.TrimSpace(in.URL)
+	in.SourceURL = strings.TrimSpace(in.SourceURL)
+	if len(in.URLs) > 50 || (len(in.URLs) > 0 && in.URL != "") || (len(in.URLs) == 0 && !validIngestURL(in.URL)) {
+		writeErr(w, http.StatusBadRequest, "send a single HTTP(S) link or at most 50 HTTP(S) links")
+		return
+	}
+	if in.SourceURL != "" && (in.URL == "" || !validIngestURL(in.SourceURL)) {
+		writeErr(w, http.StatusBadRequest, "invalid download source")
+		return
+	}
+	for index, raw := range in.URLs {
+		in.URLs[index] = strings.TrimSpace(raw)
+		if !validIngestURL(in.URLs[index]) {
+			writeErr(w, http.StatusBadRequest, "only HTTP(S) links are accepted")
+			return
+		}
+	}
+	if len(in.MediaURLs) > 50 {
+		writeErr(w, http.StatusBadRequest, "too many media links")
+		return
+	}
+	for _, media := range in.MediaURLs {
+		if !validIngestURL(media) || (media != in.URL && !slices.Contains(in.URLs, media)) {
+			writeErr(w, http.StatusBadRequest, "media link must belong to this capture")
+			return
+		}
+	}
+	in.FileName = strings.TrimSpace(in.FileName)
+	if len(in.FileName) > 1024 || strings.ContainsAny(in.FileName, "/\\\r\n\x00") {
+		writeErr(w, http.StatusBadRequest, "invalid file name")
 		return
 	}
 	select {
-	case s.ingest <- link:
+	case s.ingest <- in:
 		w.WriteHeader(http.StatusAccepted)
 	default:
 		writeErr(w, http.StatusTooManyRequests, "the app is busy; try again in a moment")
 	}
 }
 
+func validIngestURL(raw string) bool {
+	link, err := url.Parse(raw)
+	return err == nil && len(raw) <= 8192 && !strings.ContainsAny(raw, " \r\n\t") && link.Hostname() != "" && link.User == nil && (link.Scheme == "http" || link.Scheme == "https")
+}
+
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/phone/pair", s.issuePhonePair)
+	mux.HandleFunc("DELETE /api/phone/pair", s.forgetPhones)
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
+	mux.HandleFunc("GET /api/trackers/{source}", s.loadTrackers)
+	mux.HandleFunc("GET /api/bt/network", s.btNetwork)
+	mux.HandleFunc("POST /api/bt/preview", s.previewTorrent)
+	mux.HandleFunc("GET /api/media/tools", s.mediaTools)
+	mux.HandleFunc("GET /api/remote", s.getRemote)
+	mux.HandleFunc("PUT /api/remote", s.putRemote)
+	mux.HandleFunc("POST /api/queue/{action}", s.queueAction)
 	mux.HandleFunc("GET /api/jobs", s.listJobs)
 	mux.HandleFunc("POST /api/jobs", s.createJob)
 	mux.HandleFunc("GET /api/jobs/{id}", s.getJob)
 	mux.HandleFunc("DELETE /api/jobs/{id}", s.removeJob)
 	mux.HandleFunc("POST /api/jobs/{id}/{action}", s.jobAction)
 	mux.HandleFunc("PUT /api/jobs/{id}/priority", s.setPriority)
+	mux.HandleFunc("PUT /api/jobs/{id}/url", s.replaceJobURL)
+	mux.HandleFunc("PUT /api/jobs/{id}/trackers", s.setTrackers)
+	mux.HandleFunc("GET /api/jobs/{id}/torrent-files", s.torrentFiles)
+	mux.HandleFunc("PUT /api/jobs/{id}/torrent-files", s.selectTorrentFiles)
 	mux.HandleFunc("PUT /api/jobs/order", s.setOrder)
 	mux.HandleFunc("POST /api/probe", s.probe)
+	mux.HandleFunc("POST /api/zip/preview", s.previewZIP)
+	mux.HandleFunc("POST /api/zip/jobs", s.createZIPJobs)
+	mux.HandleFunc("POST /api/collections/jobs", s.createCollection)
+	mux.HandleFunc("POST /api/jobs/{id}/locate", s.locateJobFile)
+	mux.HandleFunc("POST /api/jobs/{id}/fingerprint", s.indexJobFile)
+	mux.HandleFunc("PUT /api/jobs/{id}/location", s.relinkJobFile)
+	mux.HandleFunc("GET /api/releases", s.listReleases)
+	mux.HandleFunc("PUT /api/releases", s.putRelease)
+	mux.HandleFunc("POST /api/releases/refresh", s.refreshReleases)
+	mux.HandleFunc("DELETE /api/releases/{owner}/{repo}", s.deleteRelease)
+	mux.HandleFunc("POST /api/releases/{owner}/{repo}/{action}", s.releaseAction)
 	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("POST /api/power/cancel", s.cancelPower)
 	mux.HandleFunc("POST /api/shutdown", s.shutdown)
@@ -256,11 +345,47 @@ func (s *Server) getSettings(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	var in config.Settings
-	if err := decodeJSON(w, r, &in); err != nil {
+	if err := decodeJSONLimit(w, r, &in, 512<<10); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	out, err := s.settings.Update(func(cur *config.Settings) { *cur = in })
+	if !in.QueueWindow.Valid() {
+		writeErr(w, http.StatusBadRequest, "队列时段需要两个不同的有效时间")
+		return
+	}
+	if in.BTNetwork != nil && in.BTNetwork.Port != 0 && (in.BTNetwork.Port < 1024 || in.BTNetwork.Port > 65535) {
+		writeErr(w, http.StatusBadRequest, "BT 监听端口须为 0 或 1024–65535")
+		return
+	}
+	trackers, err := config.Trackers(in.TorrentTrackers)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	hasTrackers := in.TorrentTrackers != nil
+	presets, err := config.ValidatePresets(in.DownloadPresets)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	out, err := s.settings.Update(func(cur *config.Settings) {
+		in.QueuePaused = cur.QueuePaused
+		in.Remote = cur.Remote
+		if in.BTNetwork == nil {
+			in.BTNetwork = cur.BTNetwork
+		}
+		if hasTrackers {
+			in.TorrentTrackers = trackers
+		} else {
+			in.TorrentTrackers = cur.TorrentTrackers
+		}
+		if in.DownloadPresets == nil {
+			in.DownloadPresets = cur.DownloadPresets
+		} else {
+			in.DownloadPresets = presets
+		}
+		*cur = in
+	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -270,12 +395,55 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *Server) queueAction(w http.ResponseWriter, r *http.Request) {
+	action := r.PathValue("action")
+	if action == "pause-all" {
+		s.mgr.PauseAll()
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if action != "pause" && action != "start" {
+		writeErr(w, http.StatusNotFound, "unknown queue action")
+		return
+	}
+	out, err := s.settings.Update(func(cur *config.Settings) { cur.QueuePaused = action == "pause" })
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.mgr.ApplySettings()
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) listJobs(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.mgr.List())
 }
 
+func (s *Server) replaceJobURL(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		URL      string `json:"url"`
+		Continue bool   `json:"continue"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	replacement := s.mgr.ReplaceURL
+	if in.Continue {
+		replacement = s.mgr.RecoverURL
+	}
+	job, err := replacement(r.Context(), r.PathValue("id"), in.URL)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
+}
+
 type createJobReq struct {
+	download.Plan
 	URL         string `json:"url"`
+	SourceURL   string `json:"sourceUrl,omitempty"`
 	Dir         string `json:"dir"`
 	FileName    string `json:"fileName"`
 	Connections int    `json:"connections"`
@@ -288,13 +456,21 @@ type createJobReq struct {
 	SeedName string `json:"seedName"`
 	// Peers is an optional list of host:port endpoints to dial directly, for
 	// swarms whose tracker and DHT are unreachable.
-	Peers []string `json:"peers"`
+	Peers        []string `json:"peers"`
+	Trackers     []string `json:"trackers"`
+	PublicMagnet bool     `json:"publicMagnet"`
+	Files        []int    `json:"files"`
+	SelectFiles  bool     `json:"selectFiles"`
 }
 
 func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 	var in createJobReq
-	if err := decodeJSON(w, r, &in); err != nil {
+	if err := decodeJSONLimit(w, r, &in, 3<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if in.Later && in.StartAt != nil {
+		writeErr(w, http.StatusBadRequest, "稍后下载和定时开始只能选一项")
 		return
 	}
 
@@ -312,7 +488,18 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		if magnet == "" {
 			magnet = strings.TrimSpace(in.URL)
 		}
-		view, err := s.mgr.CreateTorrent(magnet, seed, in.SeedName, in.Priority, in.Peers)
+		view, err := s.mgr.CreatePlannedTorrent(magnet, seed, in.SeedName, in.Priority, in.Peers, in.Plan, download.TorrentOptions{
+			Trackers: in.Trackers, PublicMagnet: in.PublicMagnet, Files: in.Files, SelectFiles: in.SelectFiles,
+		})
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, view)
+		return
+	}
+	if in.Kind == download.KindMedia || download.MediaURL(strings.TrimSpace(in.URL)) {
+		view, err := s.mgr.CreateMedia(in.URL, in.Dir, in.FileName, in.Priority, in.Plan)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -321,7 +508,11 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	view, err := s.mgr.Create(in.URL, in.Dir, in.FileName, in.Connections, in.Priority)
+	if in.SourceURL != "" && !validIngestURL(in.SourceURL) {
+		writeErr(w, http.StatusBadRequest, "无效的来源地址")
+		return
+	}
+	view, err := s.mgr.CreateHTTP(in.URL, in.SourceURL, in.Dir, in.FileName, in.Connections, in.Priority, in.Plan)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -481,7 +672,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case link := <-s.ingest:
-			data, err := json.Marshal(map[string]string{"url": link})
+			data, err := json.Marshal(link)
 			if err != nil {
 				continue
 			}
@@ -506,7 +697,11 @@ func (s *Server) shutdown(w http.ResponseWriter, _ *http.Request) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	return decodeJSONLimit(w, r, dst, 64<<10)
+}
+
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(dst); err != nil {
 		return fmt.Errorf("invalid JSON body: %w", err)

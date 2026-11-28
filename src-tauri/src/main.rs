@@ -1,15 +1,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{Manager, RunEvent, State};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
+const TRAY_ID: &str = "guiliu";
+
+#[cfg(windows)]
+mod autostart;
+#[cfg(windows)]
+mod browser_setup;
 #[cfg(windows)]
 mod clipboard;
 
@@ -25,6 +34,38 @@ struct EngineHandle {
     child: Mutex<Option<Child>>,
 }
 
+fn stop_engine(info: &EngineInfo, child: &mut Child) {
+    let socket = SocketAddr::from(([127, 0, 0, 1], info.port));
+    let timeout = Duration::from_millis(200);
+    if let Ok(mut stream) = TcpStream::connect_timeout(&socket, timeout) {
+        let _ = stream.set_write_timeout(Some(timeout));
+        let request = format!(
+            "POST /api/shutdown HTTP/1.1\r\nHost: {socket}\r\nX-Guiliu-Token: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            info.token
+        );
+        if stream.write_all(request.as_bytes()).is_ok() {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                match child.try_wait() {
+                    Ok(Some(_)) => return,
+                    Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[derive(Default)]
+struct WindowActions(Mutex<Vec<&'static str>>);
+
+#[tauri::command]
+fn take_window_actions(state: State<'_, WindowActions>) -> Vec<&'static str> {
+    std::mem::take(&mut *state.0.lock().unwrap_or_else(|err| err.into_inner()))
+}
+
 #[tauri::command]
 fn engine_info(state: State<'_, EngineHandle>) -> EngineInfo {
     state.info.clone()
@@ -32,11 +73,137 @@ fn engine_info(state: State<'_, EngineHandle>) -> EngineInfo {
 
 /// Enables or disables the clipboard watcher; the setting lives in the UI.
 #[tauri::command]
-fn set_clipboard_watch(enabled: bool) {
+fn set_clipboard_watch(enabled: bool, suffixes: Option<Vec<String>>) -> Result<(), String> {
     #[cfg(windows)]
-    clipboard::set_enabled(enabled);
+    return clipboard::configure(enabled, suffixes);
     #[cfg(not(windows))]
-    let _ = enabled;
+    {
+        let _ = (enabled, suffixes);
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+#[tauri::command]
+fn copy_task_text(window: tauri::WebviewWindow, value: String) -> Result<(), String> {
+    let hwnd = window.hwnd().map_err(|err| err.to_string())?;
+    clipboard::write_text(hwnd.0, &value).map_err(|err| err.to_string())
+}
+
+#[cfg(windows)]
+#[tauri::command]
+fn get_autostart() -> Result<bool, String> {
+    autostart::enabled().map_err(|err| err.to_string())
+}
+
+#[cfg(windows)]
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<(), String> {
+    autostart::set_enabled(enabled).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn play_download_sound(succeeded: bool) {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn MessageBeep(kind: u32) -> i32;
+        }
+        unsafe { MessageBeep(if succeeded { 0x40 } else { 0x10 }) };
+    }
+    #[cfg(not(windows))]
+    let _ = succeeded;
+}
+
+#[tauri::command]
+fn show_main_window(app: AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window("main") {
+        window.show()?;
+        if window.is_minimized()? {
+            window.unminimize()?;
+        }
+        window.set_focus()?;
+    }
+    Ok(())
+}
+
+fn install_tray(app: &AppHandle) -> tauri::Result<()> {
+    let item = |id: &'static str, label| MenuItem::with_id(app, id, label, true, None::<&str>);
+    let open = item("show", "打开归流")?;
+    let new_task = item("new-task", "新建任务…")?;
+    let downloads = item("downloads", "下载管理")?;
+    let inbox = item("inbox", "下载收件箱")?;
+    let clipboard = item("clipboard-settings", "剪贴板监听设置…")?;
+    let queue_divider = PredefinedMenuItem::separator(app)?;
+    let start_queue = item("start-queue", "开始队列")?;
+    let pause_queue = item("pause-queue", "暂停队列派发")?;
+    let pause_all = item("pause-all", "暂停全部任务")?;
+    let quit_divider = PredefinedMenuItem::separator(app)?;
+    let quit = item("quit", "退出归流")?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open,
+            &new_task,
+            &downloads,
+            &inbox,
+            &clipboard,
+            &queue_divider,
+            &start_queue,
+            &pause_queue,
+            &pause_all,
+            &quit_divider,
+            &quit,
+        ],
+    )?;
+    let mut tray = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("归流下载器")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => {
+                let _ = show_main_window(app.clone());
+            }
+            "quit" => app.exit(0),
+            "new-task" => forward_window_action(app, "new-task", true),
+            "downloads" => forward_window_action(app, "downloads", true),
+            "inbox" => forward_window_action(app, "inbox", true),
+            "clipboard-settings" => forward_window_action(app, "clipboard-settings", true),
+            "start-queue" => forward_window_action(app, "start-queue", false),
+            "pause-queue" => forward_window_action(app, "pause-queue", false),
+            "pause-all" => forward_window_action(app, "pause-all", false),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let _ = show_main_window(tray.app_handle().clone());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+fn forward_window_action(app: &AppHandle, action: &'static str, visible: bool) {
+    if visible {
+        let _ = show_main_window(app.clone());
+    }
+    // Keep actions selected before the WebView installs its event listener.
+    let state = app.state::<WindowActions>();
+    state
+        .0
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .push(action);
+    let _ = app.emit("window-actions", ());
 }
 
 fn engine_exe(app: &tauri::AppHandle) -> PathBuf {
@@ -141,12 +308,10 @@ fn paint_window_frame(window: &tauri::WebviewWindow) {
         ) -> i32;
     }
 
-    // The window edge follows the caption colour, not the border colour, on
-    // Windows 11 — so set both. COLORREF is 0x00BBGGRR; this is #1F1C1A as the
-    // title bar actually renders over the page background.
+    // COLORREF uses 0x00BBGGRR. Match the app's navy navigation rail.
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWA_CAPTION_COLOR: u32 = 35;
-    const FRAME: u32 = 0x001A_1C1F;
+    const FRAME: u32 = 0x002D_2014;
 
     if let Ok(hwnd) = window.hwnd() {
         let raw = hwnd.0 as *mut core::ffi::c_void;
@@ -164,35 +329,100 @@ fn paint_window_frame(window: &tauri::WebviewWindow) {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    let (context, start_in_tray) = {
+        let mut context = context;
+        let start_in_tray = std::env::args_os().any(|arg| arg == autostart::TRAY_ARG);
+        if start_in_tray {
+            if let Some(window) = context
+                .config_mut()
+                .app
+                .windows
+                .iter_mut()
+                .find(|window| window.label == "main")
+            {
+                window.visible = false;
+            }
+        }
+        (context, start_in_tray)
+    };
+    let builder = tauri::Builder::default();
+    // Register this before setup can start the clipboard watcher and engine.
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+        if args.iter().any(|arg| arg == browser_setup::SETUP_ARG) {
+            forward_window_action(app, "browser-setup", true);
+        } else if !args.iter().any(|arg| arg == autostart::TRAY_ARG) {
+            let _ = show_main_window(app.clone());
+        }
+    }));
+
+    builder
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .manage(WindowActions::default())
+        .setup(move |app| {
             #[cfg(windows)]
             {
                 if let Some(window) = app.get_webview_window("main") {
                     paint_window_frame(&window);
                 }
                 clipboard::spawn(app.handle().clone());
+                if std::env::args_os().any(|arg| arg == browser_setup::SETUP_ARG) {
+                    forward_window_action(app.handle(), "browser-setup", true);
+                }
             }
             let handle = app.handle().clone();
-            let (info, child) = spawn_engine(&handle)
-                .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            let (info, child) =
+                spawn_engine(&handle).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
             app.manage(EngineHandle {
                 info,
                 child: Mutex::new(Some(child)),
             });
+            if let Err(err) = install_tray(&handle) {
+                eprintln!("guiliu: tray unavailable: {err}");
+                #[cfg(windows)]
+                if start_in_tray {
+                    let _ = show_main_window(handle);
+                }
+            }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![engine_info, set_clipboard_watch])
-        .build(tauri::generate_context!())
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main"
+                    && window.app_handle().tray_by_id(TRAY_ID).is_some()
+                    && window.hide().is_ok()
+                {
+                    api.prevent_close();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            engine_info,
+            take_window_actions,
+            #[cfg(windows)]
+            browser_setup::browser_extension_setup,
+            #[cfg(windows)]
+            browser_setup::open_browser_extension_setup,
+            set_clipboard_watch,
+            #[cfg(windows)]
+            copy_task_text,
+            play_download_sound,
+            #[cfg(windows)]
+            get_autostart,
+            #[cfg(windows)]
+            set_autostart,
+            show_main_window
+        ])
+        .build(context)
         .expect("failed to build the Tauri application")
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<EngineHandle>() {
                     if let Ok(mut guard) = state.child.lock() {
                         if let Some(mut child) = guard.take() {
-                            let _ = child.kill();
-                            let _ = child.wait();
+                            stop_engine(&state.info, &mut child);
                         }
                     }
                 }

@@ -1,8 +1,10 @@
 package download
 
 import (
-	"sort"
 	"sync"
+	"time"
+
+	"guiliu/engine/internal/config"
 )
 
 // scheduler decides which queued job may hit the network next. It replaces a
@@ -11,6 +13,9 @@ import (
 type scheduler struct {
 	mu      sync.Mutex
 	limit   int
+	blocked bool
+	closed  bool
+	window  config.QueueWindow
 	running int
 	waiting []*Job
 }
@@ -30,15 +35,23 @@ func (s *scheduler) enqueue(j *Job) {
 	s.dispatch()
 }
 
-// setLimit changes the concurrency cap; room that opens is filled at once.
-func (s *scheduler) setLimit(n int) {
+// setPolicy updates the dispatch window and concurrency cap together.
+func (s *scheduler) setPolicy(n int, blocked bool, window config.QueueWindow) {
 	if n < 1 {
 		n = 1
 	}
 	s.mu.Lock()
 	s.limit = n
+	s.blocked = blocked
+	s.window = window
 	s.mu.Unlock()
 	s.dispatch()
+}
+
+func (s *scheduler) close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
 }
 
 // kick re-runs dispatch in the background. Jobs paused or cancelled while
@@ -53,29 +66,36 @@ func (s *scheduler) kick() {
 func (s *scheduler) dispatch() {
 	for {
 		s.mu.Lock()
-		if s.running >= s.limit || len(s.waiting) == 0 {
+		// Release paused/cancelled tasks even when the queue is blocked or full.
+		waiting := s.waiting[:0]
+		for _, job := range s.waiting {
+			if job.stopped() {
+				job.closeDone()
+			} else {
+				waiting = append(waiting, job)
+			}
+		}
+		clear(s.waiting[len(waiting):])
+		s.waiting = waiting
+		now := time.Now()
+		if s.closed || s.blocked || !s.window.Allows(now) || s.running >= s.limit || len(s.waiting) == 0 {
 			s.mu.Unlock()
 			return
 		}
-		sort.SliceStable(s.waiting, func(a, b int) bool {
-			ra, rb := priorityRank(s.waiting[a].priority), priorityRank(s.waiting[b].priority)
-			if ra != rb {
-				return ra < rb
+		choice, rank, seq := -1, 0, int64(0)
+		for index, job := range s.waiting {
+			candidate, ready := job.readyRank(now)
+			position := job.queueSeq.Load()
+			if ready && (choice < 0 || candidate < rank || (candidate == rank && (position < seq || (position == seq && job.createdAt.Before(s.waiting[choice].createdAt))))) {
+				choice, rank, seq = index, candidate, position
 			}
-			// The user can drag rows in the downloads list; that order wins over
-			// creation time, which is only the tie-breaker.
-			if qa, qb := s.waiting[a].queueSeq.Load(), s.waiting[b].queueSeq.Load(); qa != qb {
-				return qa < qb
-			}
-			return s.waiting[a].createdAt.Before(s.waiting[b].createdAt)
-		})
-		j := s.waiting[0]
-		s.waiting = s.waiting[1:]
-		if j.stopped() {
-			s.mu.Unlock()
-			j.closeDone()
-			continue
 		}
+		if choice < 0 {
+			s.mu.Unlock()
+			return
+		}
+		j := s.waiting[choice]
+		s.waiting = append(s.waiting[:choice], s.waiting[choice+1:]...)
 		s.running++
 		s.mu.Unlock()
 		go func() {

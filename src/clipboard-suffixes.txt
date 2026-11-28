@@ -1,0 +1,5 @@
+zip 7z rar tar gz tgz bz2 xz zst cab
+iso img dmg exe msi msix msixbundle apk appx deb rpm pkg appimage bin torrent
+pdf doc docx xls xlsx ppt pptx odt ods odp csv epub
+mp3 flac wav aac m4a ogg opus mp4 m4v webm mkv mov avi wmv flv
+jpg jpeg png gif webp avif tif tiff

@@ -2,7 +2,6 @@ package download
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -68,7 +67,7 @@ func probeHead(ctx context.Context, client *http.Client, rawURL string) (*ProbeR
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<10))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HEAD %s: HTTP %d", rawURL, resp.StatusCode)
+		return nil, httpStatusError{"HEAD", resp.StatusCode}
 	}
 	p := &ProbeResult{
 		FinalURL:      resp.Request.URL.String(),
@@ -122,7 +121,7 @@ func probeRange(ctx context.Context, client *http.Client, rawURL string) (*Probe
 		p.Ranges = true
 		p.Size = 0
 	default:
-		return nil, fmt.Errorf("GET %s: HTTP %d", rawURL, resp.StatusCode)
+		return nil, httpStatusError{"GET", resp.StatusCode}
 	}
 	if name, ok := parseContentDisposition(resp.Header.Get("Content-Disposition")); ok {
 		p.FileName = name

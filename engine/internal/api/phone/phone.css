@@ -1,0 +1,32 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, "Microsoft YaHei UI", sans-serif;
+  background: #edf3f5;
+  color: #192a38;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
+main { max-width: 560px; margin: 0 auto; padding: max(24px, env(safe-area-inset-top)) 16px 32px; }
+h1,h2,p { margin: 0; }
+h1 { font-size: 24px; letter-spacing: -.02em; }
+h2 { font-size: 17px; }
+p { color: #526575; margin-top: 6px; }
+section { padding: 16px; margin-top: 14px; background: white; border: 1px solid #d9e3e9; border-radius: 12px; }
+form { display: grid; gap: 7px; margin-top: 12px; }
+textarea { width: 100%; border: 1px solid #bdcbd3; border-radius: 8px; padding: 9px; resize: vertical; }
+button, textarea { font: inherit; }
+button { background: #0b7468; color: white; border: 1px solid transparent; border-radius: 8px; padding: 9px 14px; min-height: 44px; }
+button:disabled { opacity: .55; }
+button:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid #247f8c; outline-offset: 2px; }
+button.quiet { background: white; color: #526575; border-color: #d9e3e9; font-size: 13px; }
+button#pair, details, #android { margin-top: 12px; }
+#android a { display: block; color: #0b7468; padding: 8px 0; }
+#android a:not([href]) { display: none; }
+.heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; }
+ul { padding: 0; margin: 6px 0 0; list-style: none; }
+li { padding: 10px 0; border-top: 1px solid #d9e3e9; }
+li span { display: block; margin: 3px 0; font-size: 13px; color: #526575; }
+progress { width: 100%; height: 8px; accent-color: #0b7468; }
+.bad { color: #b03646; }
+code { display: block; margin-top: 8px; font-size: 12px; }

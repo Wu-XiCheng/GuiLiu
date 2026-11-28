@@ -25,12 +25,12 @@ import (
 // Manager owns the job table, the scheduler, the bandwidth budget and the
 // shared HTTP client.
 type Manager struct {
-	mu       sync.RWMutex
-	jobs     map[string]*Job
-	order    []string
-	sched    *scheduler
-	limiter  *ratelimit.Limiter
-	client   *http.Client
+	mu      sync.RWMutex
+	jobs    map[string]*Job
+	order   []string
+	sched   *scheduler
+	limiter *ratelimit.Limiter
+	client  *http.Client
 	// torrents is the lazily started bittorrent client shared by every magnet or
 	// seed task; an install that only uses HTTP never creates it.
 	torrents *bittorrent.Client
@@ -74,13 +74,13 @@ func NewManager(settings *config.Store, dataDir string) (*Manager, error) {
 		stopCh:       make(chan struct{}),
 	}
 	m.client = m.newClient()
-	m.torrents = bittorrent.New(func() string {
+	m.torrents = bittorrent.NewWithNetwork(func() string {
 		dir, err := m.settings.DownloadDir()
 		if err != nil {
 			return ""
 		}
 		return dir
-	}, filepath.Join(dataDir, "torrents"))
+	}, filepath.Join(dataDir, "torrents"), func() config.BTNetwork { return *m.settings.Get().BTNetwork })
 	m.ApplySettings()
 	if err := m.load(); err != nil {
 		log.Printf("guiliu: loading saved jobs: %v", err)
@@ -89,16 +89,34 @@ func NewManager(settings *config.Store, dataDir string) (*Manager, error) {
 	return m, nil
 }
 
+func (m *Manager) BTNetwork() bittorrent.NetworkStatus { return m.torrents.NetworkStatus() }
+
 // ApplySettings pushes the parts of settings that affect live transfers (the
 // concurrency cap and the bandwidth ceiling) into the runtime.
 func (m *Manager) ApplySettings() {
 	s := m.settings.Get()
-	m.sched.setLimit(s.MaxConcurrent)
+	m.sched.setPolicy(s.MaxConcurrent, s.QueuePaused, s.QueueWindow)
 	m.limiter.SetBytesPerSec(int64(s.SpeedLimitKBps) * 1024)
 	m.rebuildSiteLimiters(s.SiteLimits)
 	if s.AfterAllDone == "" {
 		m.CancelPower()
 	}
+}
+
+func (m *Manager) connectionLimit(connections int, addresses ...string) int {
+	sites := m.settings.Get().SiteLimits
+	for _, raw := range addresses {
+		u, err := neturl.Parse(raw)
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		for _, site := range sites {
+			if site.Connections > 0 && strings.EqualFold(site.Host, u.Hostname()) {
+				connections = min(connections, site.Connections)
+			}
+		}
+	}
+	return connections
 }
 
 // rebuildSiteLimiters replaces the per-host buckets. Only hosts with a positive
@@ -202,6 +220,14 @@ func (m *Manager) defaultConnections() int {
 // Create validates a URL, registers a job and starts it.
 // Create builds an HTTP job, files it, and lets the scheduler start it.
 func (m *Manager) Create(rawURL, dir, fileName string, connections int, priority string) (JobView, error) {
+	return m.CreatePlanned(rawURL, dir, fileName, connections, priority, Plan{})
+}
+
+func (m *Manager) CreatePlanned(rawURL, dir, fileName string, connections int, priority string, plan Plan) (JobView, error) {
+	return m.CreateHTTP(rawURL, "", dir, fileName, connections, priority, plan)
+}
+
+func (m *Manager) CreateHTTP(rawURL, sourceURL, dir, fileName string, connections int, priority string, plan Plan) (JobView, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return JobView{}, errors.New("URL is required")
@@ -219,13 +245,25 @@ func (m *Manager) Create(rawURL, dir, fileName string, connections int, priority
 	if connections > 32 {
 		connections = 32
 	}
+	dir, automatic, err := m.transferDirectory(dir)
+	if err != nil {
+		return JobView{}, err
+	}
+	j := newJob(m, rawURL, dir, strings.TrimSpace(fileName), connections)
+	j.sourceURL = sourceURL
+	j.dirAuto = automatic
+	j.priority = normalizePriority(priority)
+	return m.addPlanned(j, plan), nil
+}
+
+func (m *Manager) transferDirectory(dir string) (string, bool, error) {
 	// A caller echoing the default folder still means "use the default rules",
 	// so category subfolders keep applying; any other explicit dir wins.
 	explicitDir := strings.TrimSpace(dir) != ""
 	if !explicitDir {
 		d, derr := m.settings.DownloadDir()
 		if derr != nil {
-			return JobView{}, derr
+			return "", false, derr
 		}
 		dir = d
 	} else {
@@ -234,25 +272,21 @@ func (m *Manager) Create(rawURL, dir, fileName string, connections int, priority
 			dir = d
 		}
 	}
-	j := newJob(m, rawURL, dir, strings.TrimSpace(fileName), connections)
-	j.dirAuto = !explicitDir
-	j.priority = normalizePriority(priority)
-	j.queueSeq.Store(m.nextQueueSeq())
-
-	m.mu.Lock()
-	m.jobs[j.ID] = j
-	m.order = append([]string{j.ID}, m.order...)
-	m.mu.Unlock()
-
-	j.saveState()
-	j.start()
-	return j.view(), nil
+	return dir, !explicitDir, nil
 }
 
 // CreateTorrent enqueues a magnet link or an uploaded .torrent file. Torrent
 // payload always lands under the configured download folder: one shared client
 // owns a single data directory, so a per-task folder is not offered.
 func (m *Manager) CreateTorrent(magnet string, seedData []byte, seedName, priority string, peers []string) (JobView, error) {
+	return m.CreatePlannedTorrent(magnet, seedData, seedName, priority, peers, Plan{}, TorrentOptions{})
+}
+
+func (m *Manager) CreatePlannedTorrent(magnet string, seedData []byte, seedName, priority string, peers []string, plan Plan, options TorrentOptions) (JobView, error) {
+	trackers, err := config.Trackers(options.Trackers)
+	if err != nil {
+		return JobView{}, err
+	}
 	magnet = strings.TrimSpace(magnet)
 	seedName = strings.TrimSpace(seedName)
 	if magnet == "" && len(seedData) == 0 {
@@ -264,7 +298,18 @@ func (m *Manager) CreateTorrent(magnet string, seedData []byte, seedName, priori
 
 	seedPath := ""
 	source := magnet
+	var selected []int
 	if len(seedData) > 0 {
+		if options.Files != nil {
+			files, err := TorrentSeedFiles(seedData)
+			if err != nil {
+				return JobView{}, err
+			}
+			selected, err = validateSelection(options.Files, len(files))
+			if err != nil {
+				return JobView{}, err
+			}
+		}
 		path, err := m.torrents.StoreSeed(seedName, seedData)
 		if err != nil {
 			return JobView{}, err
@@ -273,6 +318,9 @@ func (m *Manager) CreateTorrent(magnet string, seedData []byte, seedName, priori
 		if source == "" {
 			source = "torrent:" + seedName
 		}
+	}
+	if seedPath == "" && options.Files != nil {
+		return JobView{}, errors.New("磁力链接需先获取文件清单")
 	}
 
 	dir, err := m.settings.DownloadDir()
@@ -284,18 +332,36 @@ func (m *Manager) CreateTorrent(magnet string, seedData []byte, seedName, priori
 	j.magnet = magnet
 	j.seedPath = seedPath
 	j.peerAddrs = normalizePeers(peers)
+	j.trackers = trackers
+	j.publicMagnet = options.PublicMagnet && seedPath == ""
+	j.torrentSelection = selected
+	j.selectTorrentFiles = options.SelectFiles
 	j.dirAuto = false
 	j.priority = normalizePriority(priority)
+	return m.addPlanned(j, plan), nil
+}
+
+func (m *Manager) addPlanned(j *Job, plan Plan) JobView {
 	j.queueSeq.Store(m.nextQueueSeq())
+	if plan.Later {
+		j.status = StatusPaused
+	} else if plan.StartAt != nil {
+		start := *plan.StartAt
+		j.startAt = &start
+	}
 
 	m.mu.Lock()
 	m.jobs[j.ID] = j
 	m.order = append([]string{j.ID}, m.order...)
 	m.mu.Unlock()
 
-	j.saveState()
-	j.start()
-	return j.view(), nil
+	if plan.Later {
+		j.saveState()
+		m.notify()
+	} else {
+		j.start()
+	}
+	return j.view()
 }
 
 // normalizePeers trims and de-duplicates manual peer endpoints, dropping
@@ -399,6 +465,82 @@ func (m *Manager) Resume(id string) error {
 		return errors.New("job not found")
 	}
 	return j.resume()
+}
+
+// ReplaceURL refreshes an expired HTTP URL. Reusing existing bytes requires a
+// strong matching validator and range support on the replacement server.
+func (m *Manager) ReplaceURL(ctx context.Context, id, raw string) (JobView, error) {
+	return m.replaceURL(ctx, id, raw, false)
+}
+
+func (m *Manager) RecoverURL(ctx context.Context, id, raw string) (JobView, error) {
+	return m.replaceURL(ctx, id, raw, true)
+}
+
+func sameHTTPFilePath(old, next string) bool {
+	original, oldErr := neturl.Parse(old)
+	replacement, newErr := neturl.Parse(next)
+	return oldErr == nil && newErr == nil && original.Host != "" && original.Scheme == replacement.Scheme &&
+		strings.EqualFold(original.Host, replacement.Host) && original.EscapedPath() == replacement.EscapedPath()
+}
+
+func (m *Manager) replaceURL(ctx context.Context, id, raw string, resume bool) (JobView, error) {
+	raw = strings.TrimSpace(raw)
+	u, err := neturl.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return JobView{}, errors.New("请输入有效的 HTTP(S) 下载链接")
+	}
+	j, ok := m.job(id)
+	if !ok {
+		return JobView{}, errors.New("任务不存在")
+	}
+	j.mu.RLock()
+	oldURL, oldUpdated, allowed := j.URL, j.updatedAt, j.canReplaceURLLocked()
+	j.mu.RUnlock()
+	if !allowed {
+		return JobView{}, errors.New("请先暂停此 HTTP 下载")
+	}
+	probe, err := Probe(ctx, m.client, raw)
+	if err != nil {
+		return JobView{}, fmt.Errorf("新链接不可用: %w", err)
+	}
+	j.mu.Lock()
+	if j.URL != oldURL || j.updatedAt != oldUpdated || !j.canReplaceURLLocked() {
+		j.mu.Unlock()
+		return JobView{}, errors.New("任务状态已变更，请重试")
+	}
+	downloaded := j.downloadedLocked()
+	if resume && (j.status != StatusError || downloaded == 0 || downloaded >= j.totalSize || j.checksum == "mismatch") {
+		j.mu.Unlock()
+		return JobView{}, errors.New("只能接续保留了部分进度的失败任务")
+	}
+	if downloaded > 0 {
+		if !sameHTTPFilePath(j.finalURL, probe.FinalURL) || !j.supportsRange || !probe.Ranges ||
+			j.totalSize != probe.Size || !strongETag(j.etag) || j.etag != probe.ETag {
+			j.mu.Unlock()
+			return JobView{}, errors.New("新地址无法验证为同一文件，已保留原任务和进度")
+		}
+		j.strictResume = true
+		j.lastModified = probe.LastModified
+	}
+	j.URL = raw
+	j.finalURL = probe.FinalURL
+	j.status = StatusPaused
+	j.errMsg = ""
+	j.updatedAt = time.Now()
+	j.mu.Unlock()
+	j.saveState()
+	m.notify()
+	if resume {
+		if err := j.resume(); err != nil {
+			return JobView{}, err
+		}
+	}
+	return j.view(), nil
+}
+
+func strongETag(tag string) bool {
+	return len(tag) >= 2 && tag[0] == '"' && tag[len(tag)-1] == '"'
 }
 
 // SetOrder rewrites queue positions from a user-supplied id order. Ids that are
@@ -528,6 +670,7 @@ func (m *Manager) loop() {
 
 func (m *Manager) tick() {
 	now := time.Now()
+	m.sched.dispatch()
 	active := false
 	m.mu.RLock()
 	jobs := make([]*Job, 0, len(m.jobs))
@@ -552,8 +695,12 @@ func (m *Manager) tick() {
 	}
 }
 
-// PauseAll flushes every running job; used on application shutdown.
+// PauseAll flushes running downloads and pauses every waiting job.
 func (m *Manager) PauseAll() {
+	m.pauseJobs(false)
+}
+
+func (m *Manager) pauseJobs(preserveSchedule bool) {
 	m.mu.RLock()
 	jobs := make([]*Job, 0, len(m.jobs))
 	for _, j := range m.jobs {
@@ -564,8 +711,9 @@ func (m *Manager) PauseAll() {
 	for _, j := range jobs {
 		j.mu.RLock()
 		st := j.status
+		waiting := j.waiting
 		j.mu.RUnlock()
-		if st != StatusDownloading && st != StatusQueued {
+		if (st != StatusDownloading && st != StatusQueued) || (preserveSchedule && waiting) {
 			continue
 		}
 		wg.Add(1)
@@ -580,7 +728,8 @@ func (m *Manager) PauseAll() {
 // Close stops the ticker and flushes jobs.
 func (m *Manager) Close() {
 	m.stopOnce.Do(func() { close(m.stopCh) })
-	m.PauseAll()
+	m.sched.close()
+	m.pauseJobs(true)
 	m.torrents.Close()
 }
 
@@ -617,39 +766,61 @@ func (m *Manager) load() error {
 		m.order = append(m.order, it.j.ID)
 	}
 	m.mu.Unlock()
+	for _, it := range all {
+		if it.j.status == StatusQueued {
+			it.j.start()
+		}
+	}
 	return nil
 }
 
 func jobFromPersisted(m *Manager, p *persistedJob) *Job {
 	j := &Job{
-		ID:            p.ID,
-		URL:           p.URL,
-		finalURL:      p.FinalURL,
-		fileName:      p.FileName,
-		path:          p.Path,
-		dir:           p.Dir,
-		dirAuto:       p.DirAuto,
-		dirSorted:     p.DirSorted,
-		totalSize:     p.TotalSize,
-		supportsRange: p.SupportsRange,
-		etag:          p.ETag,
-		lastModified:  p.LastModified,
-		contentType:   p.ContentType,
-		connections:   p.Connections,
-		priority:      normalizePriority(p.Priority),
-		kind:          p.Kind,
-		infoHash:      p.InfoHash,
-		magnet:        p.Magnet,
-		seedPath:      p.SeedPath,
-		torrentDone:   p.TorrentDone,
-		status:        p.Status,
-		errMsg:        p.Error,
-		segments:      p.Segments,
-		createdAt:     p.CreatedAt,
-		updatedAt:     p.UpdatedAt,
-		completedAt:   p.CompletedAt,
-		speed:         &speedometer{},
-		mgr:           m,
+		ID:                 p.ID,
+		URL:                p.URL,
+		finalURL:           p.FinalURL,
+		sourceURL:          p.SourceURL,
+		strictResume:       p.StrictResume,
+		checksum:           p.Checksum,
+		verifySHA256:       p.VerifySHA256,
+		checksumName:       p.ChecksumName,
+		fingerprint:        p.Fingerprint,
+		expectedSHA256:     p.ExpectedSHA256,
+		issue:              p.Issue,
+		zipSelection:       p.ZIPSelection,
+		fileName:           p.FileName,
+		path:               p.Path,
+		dir:                p.Dir,
+		dirAuto:            p.DirAuto,
+		dirSorted:          p.DirSorted,
+		totalSize:          p.TotalSize,
+		supportsRange:      p.SupportsRange,
+		etag:               p.ETag,
+		lastModified:       p.LastModified,
+		contentType:        p.ContentType,
+		connections:        p.Connections,
+		priority:           normalizePriority(p.Priority),
+		kind:               p.Kind,
+		infoHash:           p.InfoHash,
+		magnet:             p.Magnet,
+		seedPath:           p.SeedPath,
+		trackers:           p.Trackers,
+		publicMagnet:       p.PublicMagnet,
+		torrentSelection:   p.TorrentSelection,
+		torrentFileList:    p.TorrentFileList,
+		selectTorrentFiles: p.SelectTorrentFiles,
+		bt:                 TorrentDiagnostics{MetadataReady: p.Kind == KindTorrent && p.TotalSize > 0, AwaitingFiles: p.AwaitingTorrentFiles, FileCount: len(p.TorrentFileList)},
+		torrentDone:        p.TorrentDone,
+		status:             p.Status,
+		errMsg:             p.Error,
+		segments:           p.Segments,
+		createdAt:          p.CreatedAt,
+		updatedAt:          p.UpdatedAt,
+		completedAt:        p.CompletedAt,
+		startAt:            p.StartAt,
+		waiting:            p.Waiting,
+		speed:              &speedometer{},
+		mgr:                m,
 	}
 	if j.connections < 1 {
 		j.connections = 1
@@ -660,15 +831,25 @@ func jobFromPersisted(m *Manager, p *persistedJob) *Job {
 	j.queueSeq.Store(p.QueueSeq)
 	// A job that was mid-flight when the process died is resumable, not broken.
 	switch j.status {
-	case StatusDownloading, StatusQueued:
+	case StatusDownloading:
 		j.status = StatusPaused
+		j.startAt = nil
+		j.waiting = false
+	case StatusQueued:
+		if !j.waiting && j.startAt == nil {
+			j.status = StatusPaused
+		}
 	case StatusCompleted:
 		// A torrent task's path is the torrent root, which exists as soon as
 		// metadata arrived; only plain files can go missing this way.
 		if j.kind != KindTorrent && j.path != "" {
 			if _, err := os.Stat(j.path); err != nil {
 				j.status = StatusError
-				j.errMsg = "文件已被移动或删除"
+				if errors.Is(err, os.ErrNotExist) {
+					j.errMsg, j.issue = "文件已被移动或删除", "file_missing"
+				} else {
+					j.errMsg, j.issue = err.Error(), "file_io"
+				}
 			}
 		}
 	}
@@ -721,6 +902,16 @@ func (m *Manager) Open(id string) error {
 		return errors.New("file is not finished yet")
 	}
 	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) && j.kind != KindTorrent {
+			j.mu.Lock()
+			if j.path == path && j.status == StatusCompleted {
+				j.status, j.errMsg, j.issue = StatusError, "文件已被移动或删除", "file_missing"
+				j.updatedAt = time.Now()
+			}
+			j.mu.Unlock()
+			j.saveState()
+			m.notify()
+		}
 		return fmt.Errorf("file not found: %w", err)
 	}
 	return openFile(path)

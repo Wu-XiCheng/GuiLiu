@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>归流 · 手机投递</title>
+  <link rel="stylesheet" href="phone.css">
+  <script src="phone.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>归流手机投递</h1>
+      <p id="connection" role="status">正在检查配对状态…</p>
+    </header>
+
+    <section id="pairing" hidden>
+      <h2>配对这台设备</h2>
+      <p id="pair-instructions">在电脑的「设置 → 远程下载」生成配对码，然后用手机扫码。</p>
+      <button id="pair" type="button" hidden>在浏览器配对</button>
+      <div id="android" hidden>
+        <a id="android-pair">在 Android 投递助手中配对</a>
+        <a href="guiliu-share.apk" download>下载 Android 投递助手</a>
+        <p>安装助手并在其中配对后，可以从 Android 的「分享」菜单选择归流。</p>
+      </div>
+    </section>
+
+    <section id="send-panel" hidden>
+      <h2>投递链接</h2>
+      <form id="send">
+        <label for="link">下载链接或磁力链接</label>
+        <textarea id="link" rows="3" maxlength="16384" required spellcheck="false"></textarea>
+        <button type="submit" id="submit">发给电脑</button>
+      </form>
+      <details>
+        <summary>从 iPhone 分享菜单投递</summary>
+        <p>在「快捷指令」创建可接收 URL 或文本的分享指令，将输入做 URL 编码，再用「打开 URL」打开下方地址与编码后的输入拼成的链接。在 Safari 配对后，同一浏览器可直接填写分享的链接。</p>
+        <code id="shortcut-address"></code>
+      </details>
+    </section>
+
+    <section id="tasks" hidden>
+      <div class="heading">
+        <h2>手机提交的任务</h2>
+        <button type="button" id="disconnect" class="quiet">解除本机配对</button>
+      </div>
+      <ul id="jobs"></ul>
+      <p id="jobs-empty">还没有提交任务。</p>
+    </section>
+  </main>
+</body>
+</html>

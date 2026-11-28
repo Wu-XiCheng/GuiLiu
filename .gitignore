@@ -15,6 +15,7 @@ src-tauri/binaries/
 
 # --- Go ---
 engine/bin/
+engine/internal/api/phone/guiliu-share.apk
 *.test
 
 # --- IDE / OS ---

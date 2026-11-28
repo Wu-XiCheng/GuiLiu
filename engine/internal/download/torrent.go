@@ -4,10 +4,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/anacrolix/torrent"
+	"guiliu/engine/internal/config"
 )
 
 // Torrent tasks differ from HTTP ones in almost every detail: there is no
@@ -16,6 +18,8 @@ import (
 // the transfer itself to the shared bittorrent client.
 
 const torrentMetaType = "application/x-bittorrent"
+const publicTrackerGrace = 8 * time.Second
+const maxBootstrapTrackers = 24
 
 // openTorrent hands the job to the torrent client and returns its handle. The
 // handle survives a pause so resuming does not re-announce or re-verify.
@@ -45,9 +49,11 @@ func (j *Job) openTorrent() (*torrent.Torrent, error) {
 		return nil, err
 	}
 
+	meta := t.Metainfo()
 	j.mu.Lock()
 	j.torrent = t
 	j.infoHash = t.InfoHash().HexString()
+	j.bt.TrackerCount = countTrackerURLs(meta.UpvertedAnnounceList())
 	j.updatedAt = time.Now()
 	j.mu.Unlock()
 	j.mgr.torrents.AddPeers(t, peerAddrs)
@@ -71,20 +77,56 @@ func (j *Job) executeTorrent() {
 	j.setStatus(StatusDownloading)
 	j.persistTorrentInfo(t, false)
 
-	// Metadata arrives seconds after the magnet is announced; until then the
-	// size and file name are unknown.
-	select {
-	case <-t.GotInfo():
-	case <-j.ctx.Done():
+	if !j.waitForMetadata(t) {
 		return
 	}
+	t, err = j.restorePrivateSwarm(t)
+	if err != nil {
+		j.fail(err)
+		return
+	}
+	j.mu.Lock()
+	j.bt.MetadataReady = true
+	j.applyTrackersLocked(false)
+	j.mu.Unlock()
 	j.persistTorrentInfo(t, true)
 
 	if j.ctx.Err() != nil {
 		return
 	}
+	files := t.Files()
+	selection, waiting, err := j.prepareTorrentSelection(files)
+	if err != nil {
+		j.fail(err)
+		return
+	}
+	if waiting {
+		j.saveState()
+		j.mgr.notify()
+		return
+	}
+	var selected []*torrent.File
+	total := t.Length()
 	t.AllowDataDownload()
-	t.DownloadAll()
+	if selection == nil {
+		t.DownloadAll()
+	} else {
+		t.CancelPieces(0, t.NumPieces())
+		total = 0
+		for _, i := range selection {
+			file := files[i]
+			file.Download()
+			selected = append(selected, file)
+			total += file.Length()
+		}
+		j.mu.Lock()
+		j.totalSize = total
+		if len(selected) == 1 {
+			j.path = filepath.Join(j.dir, filepath.FromSlash(selected[0].Path()))
+		}
+		j.mu.Unlock()
+		j.saveState()
+	}
 
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
@@ -93,13 +135,183 @@ func (j *Job) executeTorrent() {
 		case <-j.ctx.Done():
 			return
 		case <-ticker.C:
-			j.publishTorrentProgress(t)
-			if t.BytesMissing() <= 0 {
-				j.finishTorrent(t)
+			done, complete := t.BytesCompleted(), t.Complete().Bool()
+			if selected != nil {
+				done, complete = torrentSelectionProgress(selected)
+			}
+			j.publishTorrentProgress(t, done)
+			if complete {
+				j.finishTorrent(total)
 				return
 			}
 		}
 	}
+}
+
+func (j *Job) waitForMetadata(t *torrent.Torrent) bool {
+	started := time.Now()
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	j.mu.Lock()
+	j.applyTrackersLocked(false)
+	j.mu.Unlock()
+	for {
+		select {
+		case <-t.GotInfo():
+			return true
+		case <-j.ctx.Done():
+			j.mu.Lock()
+			if j.bt.BootstrapActive {
+				j.replaceTrackerTiersLocked(j.baseTrackers, false)
+			}
+			j.mu.Unlock()
+			return false
+		case <-ticker.C:
+			j.publishTorrentPeers(t)
+			j.mu.Lock()
+			j.applyTrackersLocked(time.Since(started) >= publicTrackerGrace)
+			j.mu.Unlock()
+		}
+	}
+}
+
+func privateTorrent(t *torrent.Torrent) bool {
+	info := t.Info()
+	return info != nil && info.Private != nil && *info.Private
+}
+
+// A magnet only reveals its private flag after retrieving metadata. If the user
+// enabled public discovery on one that turns out private, discard the entire
+// bootstrap swarm, including peers learned from supplemental trackers.
+func (j *Job) restorePrivateSwarm(t *torrent.Torrent) (*torrent.Torrent, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !j.bootstrapUsed || !privateTorrent(t) {
+		return t, nil
+	}
+	meta := t.Metainfo()
+	meta.Announce = ""
+	meta.AnnounceList = j.baseTrackers
+	t.Drop()
+	j.torrent = nil
+	j.trackersApplied = false
+	j.bootstrapUsed = false
+	j.currentTrackers = nil
+	j.bt = TorrentDiagnostics{TrackerCount: countTrackerURLs(j.baseTrackers)}
+	j.peers = 0
+	clean, err := j.mgr.torrents.AddMetainfo(&meta)
+	j.torrent = clean
+	return clean, err
+}
+
+func countTrackerURLs(tiers [][]string) int {
+	seen := make(map[string]bool)
+	for _, tier := range tiers {
+		for _, tracker := range tier {
+			seen[tracker] = true
+		}
+	}
+	return len(seen)
+}
+
+func (j *Job) applyTrackersLocked(allowAutomatic bool) {
+	if j.torrent == nil {
+		return
+	}
+	info := j.torrent.Info()
+	if info != nil && info.Private != nil && *info.Private {
+		return
+	}
+	settings := j.mgr.settings.Get()
+	pending := info == nil
+	originalCount := j.bt.TrackerCount
+	if j.trackersApplied {
+		originalCount = countTrackerURLs(j.baseTrackers)
+	}
+	mayBootstrap := j.publicMagnet || (allowAutomatic && settings.BTNetwork.BootstrapTrackers && originalCount == 0)
+	if !j.trackersApplied {
+		if len(j.trackers) == 0 && len(settings.TorrentTrackers) == 0 || pending && !mayBootstrap {
+			return
+		}
+		meta := j.torrent.Metainfo()
+		j.baseTrackers = meta.UpvertedAnnounceList()
+		j.currentTrackers = j.baseTrackers
+		j.trackersApplied = true
+	}
+	if pending && !mayBootstrap {
+		j.replaceTrackerTiersLocked(j.baseTrackers, false)
+		return
+	}
+	tiers := slices.Clone(j.baseTrackers)
+	seen := make(map[string]bool)
+	for _, tier := range tiers {
+		for _, tracker := range tier {
+			seen[tracker] = true
+		}
+	}
+	added := 0
+	for _, list := range [][]string{j.trackers, settings.TorrentTrackers} {
+		for _, tracker := range list {
+			if pending && added >= maxBootstrapTrackers {
+				break
+			}
+			if !seen[tracker] {
+				seen[tracker] = true
+				tiers = append(tiers, []string{tracker})
+				added++
+			}
+		}
+	}
+	j.replaceTrackerTiersLocked(tiers, pending && added > 0)
+}
+
+func (j *Job) replaceTrackerTiersLocked(tiers [][]string, bootstrapping bool) {
+	if !slices.EqualFunc(tiers, j.currentTrackers, slices.Equal[[]string]) {
+		j.torrent.ModifyTrackers(tiers)
+		j.currentTrackers = tiers
+	}
+	j.bt.TrackerCount = countTrackerURLs(tiers)
+	j.bt.BootstrapActive = bootstrapping
+	j.bootstrapUsed = j.bootstrapUsed || bootstrapping
+}
+
+func (m *Manager) SetTorrentTrackers(id string, values []string, publicMagnet *bool) (JobView, error) {
+	trackers, err := config.Trackers(values)
+	if err != nil {
+		return JobView{}, err
+	}
+	j, ok := m.job(id)
+	if !ok {
+		return JobView{}, errors.New("任务不存在")
+	}
+	j.mu.Lock()
+	if j.kind != KindTorrent || j.status == StatusCompleted || j.status == StatusCanceled {
+		j.mu.Unlock()
+		return JobView{}, errors.New("仅可编辑未结束的 BT 任务")
+	}
+	j.trackers = trackers
+	if publicMagnet != nil && j.magnet != "" {
+		j.publicMagnet = *publicMagnet
+	}
+	j.updatedAt = time.Now()
+	if j.status == StatusDownloading && !j.bt.MetadataReady {
+		j.applyTrackersLocked(j.bt.BootstrapActive)
+	} else if j.torrent != nil && j.torrent.Info() != nil {
+		j.applyTrackersLocked(false)
+	}
+	j.mu.Unlock()
+	j.saveState()
+	m.notify()
+	return j.view(), nil
+}
+
+func (j *Job) publishTorrentPeers(t *torrent.Torrent) {
+	stats := t.Stats()
+	j.mu.Lock()
+	j.peers = stats.ActivePeers
+	j.bt.KnownPeers = stats.TotalPeers
+	j.bt.Seeders = stats.ConnectedSeeders
+	j.mu.Unlock()
 }
 
 // persistTorrentInfo fills in name, size and directory once the client knows
@@ -130,16 +342,11 @@ func (j *Job) persistTorrentInfo(t *torrent.Torrent, flushMeta bool) {
 
 // publishTorrentProgress copies the client counters into the job so the SSE
 // stream and the details view see live numbers.
-func (j *Job) publishTorrentProgress(t *torrent.Torrent) {
-	done := t.BytesCompleted()
-	length := t.Length()
+func (j *Job) publishTorrentProgress(t *torrent.Torrent, done int64) {
+	j.publishTorrentPeers(t)
 
 	j.mu.Lock()
 	j.torrentDone = done
-	if length > 0 {
-		j.totalSize = length
-	}
-	j.peers = len(t.PeerConns())
 	j.updatedAt = time.Now()
 	j.mu.Unlock()
 
@@ -150,15 +357,10 @@ func (j *Job) publishTorrentProgress(t *torrent.Torrent) {
 
 // finishTorrent marks the task complete. The payload is already on disk; only
 // bookkeeping and the optional reveal remain.
-func (j *Job) finishTorrent(t *torrent.Torrent) {
-	done := t.BytesCompleted()
-	length := t.Length()
-
+func (j *Job) finishTorrent(total int64) {
 	j.mu.Lock()
-	j.torrentDone = done
-	if length > 0 {
-		j.totalSize = length
-	}
+	j.torrentDone = total
+	j.totalSize = total
 	now := time.Now()
 	j.status = StatusCompleted
 	j.completedAt = &now

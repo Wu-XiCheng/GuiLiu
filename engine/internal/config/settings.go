@@ -4,10 +4,12 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Settings is persisted as JSON in the app data directory.
@@ -31,13 +33,66 @@ type Settings struct {
 	// SiteLimits caps individual hosts in KiB/s on top of the global ceiling.
 	SiteLimits []SiteLimit `json:"siteLimits"`
 	// AfterAllDone is what to do once the last task finishes: "", "shutdown" or "sleep".
-	AfterAllDone string `json:"afterAllDone"`
+	AfterAllDone    string           `json:"afterAllDone"`
+	QueuePaused     bool             `json:"queuePaused"`
+	QueueWindow     QueueWindow      `json:"queueWindow"`
+	TorrentTrackers []string         `json:"torrentTrackers,omitempty"`
+	BTNetwork       *BTNetwork       `json:"btNetwork,omitempty"`
+	Remote          RemoteSettings   `json:"remote"`
+	DownloadPresets []DownloadPreset `json:"downloadPresets,omitempty"`
 }
+
+type BTNetwork struct {
+	Port              int  `json:"port"`
+	DisableIPv6       bool `json:"disableIPv6"`
+	PortMapping       bool `json:"portMapping"`
+	BootstrapTrackers bool `json:"bootstrapTrackers"`
+}
+
+const DefaultBTPort = 51413
+
+func DefaultBTNetwork() BTNetwork { return BTNetwork{Port: DefaultBTPort} }
+
+type RemoteSettings struct {
+	Enabled bool   `json:"enabled"`
+	LAN     bool   `json:"lan"`
+	Port    int    `json:"port"`
+	Secret  string `json:"secret,omitempty"`
+}
+
+const DefaultRemotePort = 16800
 
 // SiteLimit is a per-host bandwidth ceiling.
 type SiteLimit struct {
-	Host string `json:"host"`
-	KBps int    `json:"kbps"`
+	Host        string `json:"host"`
+	KBps        int    `json:"kbps"`
+	Connections int    `json:"connections,omitempty"`
+}
+
+// QueueWindow uses the machine's local time. Empty endpoints disable the window.
+type QueueWindow struct {
+	Start string `json:"start"`
+	End   string `json:"end"`
+}
+
+func (w QueueWindow) Valid() bool {
+	if w.Start == "" && w.End == "" {
+		return true
+	}
+	start, firstErr := time.Parse("15:04", w.Start)
+	end, lastErr := time.Parse("15:04", w.End)
+	return firstErr == nil && lastErr == nil && !start.Equal(end) && start.Format("15:04") == w.Start && end.Format("15:04") == w.End
+}
+
+func (w QueueWindow) Allows(now time.Time) bool {
+	if w.Start == "" {
+		return true
+	}
+	clock := now.Format("15:04")
+	if w.Start < w.End {
+		return clock >= w.Start && clock < w.End
+	}
+	return clock >= w.Start || clock < w.End
 }
 
 // CategoryKinds lists the folders a download can be filed into.
@@ -65,6 +120,8 @@ func Defaults() Settings {
 		CategoriesEnabled: false,
 		CategoryDirs:      defaultCategoryDirs(),
 		AfterAllDone:      "",
+		Remote:            RemoteSettings{Port: DefaultRemotePort},
+		BTNetwork:         newBTNetwork(),
 	}
 }
 
@@ -108,21 +165,42 @@ func Load(dir string) (*Store, error) {
 func (s *Store) Get() Settings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.cur
+	return clone(s.cur)
 }
+
+func (s *Store) DataDir() string { return filepath.Dir(s.path) }
 
 // Update applies fn to a copy, sanitizes it, persists it, then swaps it in.
 func (s *Store) Update(fn func(*Settings)) (Settings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := s.cur
+	previous := s.cur
+	next := clone(previous)
 	fn(&next)
-	s.cur = next
+	s.cur = clone(next)
 	s.sanitize()
 	if err := s.saveLocked(); err != nil {
+		s.cur = previous
 		return s.cur, err
 	}
-	return s.cur, nil
+	return clone(s.cur), nil
+}
+
+func clone(settings Settings) Settings {
+	settings.CategoryDirs = maps.Clone(settings.CategoryDirs)
+	settings.SiteLimits = append([]SiteLimit(nil), settings.SiteLimits...)
+	settings.TorrentTrackers = append([]string(nil), settings.TorrentTrackers...)
+	settings.DownloadPresets = append([]DownloadPreset(nil), settings.DownloadPresets...)
+	if settings.BTNetwork != nil {
+		network := *settings.BTNetwork
+		settings.BTNetwork = &network
+	}
+	return settings
+}
+
+func newBTNetwork() *BTNetwork {
+	network := DefaultBTNetwork()
+	return &network
 }
 
 // Dir ensures the configured download directory exists and returns it.
@@ -135,6 +213,17 @@ func (s *Store) DownloadDir() (string, error) {
 }
 
 func (s *Store) sanitize() {
+	if s.cur.BTNetwork == nil {
+		s.cur.BTNetwork = newBTNetwork()
+	}
+	if s.cur.BTNetwork.Port != 0 && (s.cur.BTNetwork.Port < 1024 || s.cur.BTNetwork.Port > 65535) {
+		s.cur.BTNetwork.Port = DefaultBTPort
+	}
+	if s.cur.Remote.Port < 1024 || s.cur.Remote.Port > 65535 {
+		s.cur.Remote.Port = DefaultRemotePort
+	}
+	s.cur.TorrentTrackers, _ = Trackers(s.cur.TorrentTrackers)
+	s.cur.DownloadPresets, _ = ValidatePresets(s.cur.DownloadPresets)
 	if s.cur.DownloadDir == "" {
 		s.cur.DownloadDir = Defaults().DownloadDir
 	}
@@ -181,9 +270,12 @@ func (s *Store) sanitize() {
 		if l.KBps > 10_000_000 {
 			l.KBps = 10_000_000
 		}
-		limits = append(limits, SiteLimit{Host: host, KBps: l.KBps})
+		limits = append(limits, SiteLimit{Host: host, KBps: l.KBps, Connections: max(0, min(l.Connections, 32))})
 	}
 	s.cur.SiteLimits = limits
+	if !s.cur.QueueWindow.Valid() {
+		s.cur.QueueWindow = QueueWindow{}
+	}
 	switch s.cur.AfterAllDone {
 	case "shutdown", "sleep":
 	default:

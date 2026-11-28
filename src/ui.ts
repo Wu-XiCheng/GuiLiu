@@ -9,6 +9,26 @@ export const STATUS_TEXT: Record<JobStatus, string> = {
   canceled: "已取消",
 };
 
+export const DIAGNOSIS: Record<string, [label: string, detail: string]> = {
+  scheduled: ["等待定时", "任务将在设定时间进入下载队列。"],
+  queue_wait: ["等待队列", "任务在等候队列派发，请检查是否暂停队列、超出同时下载数或处于派发时段之外。"],
+  probing: ["探测中", "正在读取文件大小和可用的分段下载能力。"],
+  checking: ["正在校验", "已读取文件数据，正在核对 SHA-256。"],
+  fingerprinting: ["记录指纹", "正在读取本机文件并保存指纹，供以后找回文件。"],
+  disk_wait: ["等待磁盘", "当前磁盘写入或同步已等待超过 750 毫秒。"],
+  bt_metadata: ["获取元数据", "正在寻找能提供种子元数据的对等节点。"],
+  bt_no_peers: ["等待节点", "当前没有已连接的 BT 对等节点。"],
+  bt_no_seeders: ["等待分片", "目前未发现已知的完整做种者，仍可能从现有节点获取部分文件。"],
+  waiting_data: ["等待数据", "暂时没有收到新的数据，还没有能确认具体原因的错误。"],
+  link_rejected: ["链接被拒", "服务器拒绝了请求，链接可能已过期或需要登录。可重新获取下载链接。"],
+  link_missing: ["链接失效", "服务器返回 HTTP 404。可重新获取下载链接。"],
+  server_throttle: ["服务器限流", "服务器返回 HTTP 429。可稍后重试或减少连接数。"],
+  server_error: ["服务器故障", "服务器返回 HTTP 5xx。可稍后重试。"],
+  network_timeout: ["网络超时", "连接或读取数据超时。可检查网络或代理设置。"],
+  file_io: ["文件读写失败", "本机文件系统返回错误。可检查磁盘空间、文件夹权限或文件是否被占用。"],
+  file_missing: ["文件已移动", "原路径不再有这个文件，可以通过找回文件更新路径。"],
+};
+
 const PRIORITY_TEXT: Record<string, string> = {
   high: "高优先",
   low: "低优先",
@@ -21,9 +41,15 @@ const PRIORITY_TEXT: Record<string, string> = {
 function jobLineDetail(job: JobView): string {
   if (job.status === "completed" || job.status === "canceled") return "";
   if (job.kind === "torrent") {
+    if (job.bt?.awaitingFiles) return "等待选择文件";
+    if (job.status === "downloading" && job.bt && !job.bt.metadataReady) {
+      return job.peers > 0 ? `获取元数据 · ${job.peers} 个连接` : "寻找元数据节点";
+    }
     const peers = job.peers > 0 ? `${job.peers} 个对等` : "等待对等连接";
     return job.infoHash ? `${peers} · ${job.infoHash.slice(0, 8)}` : peers;
   }
+  if (job.kind === "media") return "媒体下载";
+  if (job.kind === "zip") return "ZIP 条目";
   return job.supportsRange && job.connections > 1 ? `${job.connections} 连接` : "";
 }
 
@@ -59,25 +85,32 @@ function formatEta(remaining: number, speed: number): string {
 }
 
 /** Actions still offered for a job in the given state. */
-function actionsFor(status: JobStatus): Array<{ action: string; label: string; danger?: boolean }> {
+export function actionsFor(job: JobView): Array<{ action: string; label: string; danger?: boolean }> {
   const detail = { action: "detail", label: "详情" };
-  switch (status) {
+  switch (job.status) {
     case "downloading":
       return [
         { action: "pause", label: "暂停" },
         { action: "cancel", label: "取消", danger: true },
         detail,
       ];
-    case "paused":
     case "queued":
       return [
-        { action: "resume", label: "继续" },
+        job.startAt ? { action: "resume", label: "提前排队" } : { action: "pause", label: "暂停" },
+        { action: "cancel", label: "取消", danger: true },
+        detail,
+      ];
+    case "paused":
+      return [
+        job.bt?.awaitingFiles ? { action: "detail", label: "选择文件" } : { action: "resume", label: "继续" },
         { action: "cancel", label: "取消", danger: true },
         detail,
       ];
     case "error":
+      if (job.completedAt) return [{ action: "find-file", label: "找回文件" }, { action: "remove", label: "移除记录", danger: true }, detail];
       return [
-        { action: "resume", label: "重试" },
+        job.kind === "http" && (job.diagnosis === "link_rejected" || job.diagnosis === "link_missing")
+          ? { action: "refresh-link", label: "换链接" } : { action: "resume", label: "重试" },
         { action: "cancel", label: "取消", danger: true },
         detail,
       ];
@@ -89,13 +122,14 @@ function actionsFor(status: JobStatus): Array<{ action: string; label: string; d
         detail,
       ];
     case "canceled":
-      return [{ action: "remove", label: "移除记录", danger: true }, detail];
+      return [detail, { action: "remove", label: "移除记录", danger: true }];
   }
 }
 
 class JobRow {
   readonly el: HTMLDivElement;
   private readonly pick: HTMLInputElement;
+  private readonly fileIcon: HTMLElement;
   private readonly name: HTMLElement;
   private readonly status: HTMLElement;
   private readonly statusText: HTMLElement;
@@ -111,7 +145,7 @@ class JobRow {
   private readonly eta: HTMLElement;
   private readonly prio: HTMLElement;
   private readonly kind: HTMLElement;
-  private lastStatus: JobStatus | null = null;
+  private lastActionState = "";
   private lastSegmentCount = 0;
 
   constructor(
@@ -121,28 +155,32 @@ class JobRow {
     this.el = document.createElement("div");
     this.el.className = "job";
     this.el.dataset.id = job.id;
+    this.el.tabIndex = 0;
+    this.el.setAttribute("role", "row");
     this.el.innerHTML = `
-      <input class="job-pick" type="checkbox" hidden />
-      <div class="job-main">
-        <div class="job-top">
-          <span class="job-name"></span>
-          <span class="job-kind" hidden></span>
-          <span class="job-prio" hidden></span>
-          <span class="job-pct"></span>
-        </div>
-        <div class="job-meta">
-          <span class="size"></span>
-          <span class="speed"></span>
+      <div class="job-pick-cell" role="cell" hidden><input class="job-pick" type="checkbox" /></div>
+      <div class="job-file" role="cell">
+        <span class="job-file-icon" aria-hidden="true"></span>
+        <div class="job-main">
+          <div class="job-top">
+            <span class="job-name"></span>
+            <span class="job-kind" hidden></span>
+            <span class="job-prio" hidden></span>
+          </div>
           <span class="conns"></span>
-          <span class="eta"></span>
+          <div class="job-error" hidden></div>
         </div>
+      </div>
+      <div class="job-progress" role="cell">
+        <div class="job-meta"><span class="size"></span><span class="job-pct"></span></div>
         <div class="track"><div class="track-fill"></div></div>
         <div class="segments"></div>
-        <div class="job-error" hidden></div>
       </div>
-      <div class="job-side"><span class="job-status"><span class="job-status-text"></span></span></div>
-      <div class="job-actions"></div>`;
+      <div class="job-rate" role="cell"><span class="speed"></span><span class="eta"></span></div>
+      <div class="job-side" role="cell"><span class="job-status"><span class="job-status-text"></span></span></div>
+      <div class="job-actions" role="cell"></div>`;
     this.pick = this.el.querySelector(".job-pick") as HTMLInputElement;
+    this.fileIcon = this.el.querySelector(".job-file-icon") as HTMLElement;
     this.prio = this.el.querySelector(".job-prio") as HTMLElement;
     this.kind = this.el.querySelector(".job-kind") as HTMLElement;
     this.name = this.el.querySelector(".job-name") as HTMLElement;
@@ -165,15 +203,27 @@ class JobRow {
 
   update(job: JobView): void {
     this.el.dataset.status = job.status;
-    this.name.textContent = job.fileName || "解析中…";
+    let name = job.fileName;
+    if (!name && job.kind === "http") {
+      try { name = decodeURIComponent(new URL(job.url).pathname.split("/").at(-1) ?? ""); } catch { /* use the fallback label */ }
+    }
+    this.name.textContent = name || "等待解析";
     this.name.title = job.path || job.url;
+    this.pick.setAttribute("aria-label", `选择 ${this.name.textContent}`);
+    this.fileIcon.dataset.category = job.category;
+    const extension = name.match(/\.([a-z0-9]{1,5})$/i)?.[1];
+    this.fileIcon.textContent = (extension || (job.kind === "torrent" ? "BT" : "文件")).toUpperCase();
 
     this.status.dataset.status = job.status;
-    this.statusText.textContent = STATUS_TEXT[job.status];
+    const diagnosis = job.diagnosis ? DIAGNOSIS[job.diagnosis] : undefined;
+    this.statusText.textContent = diagnosis?.[0] ?? (job.status === "downloading" && job.checksum === "checking" ? "正在校验"
+      : job.startAt && job.status === "queued" ? "等待定时" : STATUS_TEXT[job.status]);
+    this.statusText.title = diagnosis?.[1] ?? (job.startAt ? new Date(job.startAt).toLocaleString() : "");
 
     const total = job.totalSize > 0 ? formatBytes(job.totalSize) : "未知大小";
-    this.size.textContent = `${formatBytes(job.downloaded)} / ${total}`;
-    this.speed.textContent = job.status === "downloading" ? formatSpeed(job.speed) : "";
+    this.size.textContent = job.status === "completed" ? total : `${formatBytes(job.downloaded)} / ${total}`;
+    this.size.title = this.size.textContent;
+    this.speed.textContent = job.status === "downloading" ? formatSpeed(job.speed) : "—";
     this.conns.textContent = jobLineDetail(job);
     this.eta.textContent =
       job.status === "downloading"
@@ -210,17 +260,32 @@ class JobRow {
       this.error.textContent = "";
     }
 
-    if (this.lastStatus !== job.status) {
-      this.lastStatus = job.status;
-      this.actions.innerHTML = "";
-      for (const a of actionsFor(job.status)) {
+    const actionState = `${job.status}:${!!job.startAt}:${!!job.bt?.awaitingFiles}:${!!job.completedAt}:${job.status === "error" ? job.diagnosis ?? "" : ""}`;
+    if (this.lastActionState !== actionState) {
+      this.lastActionState = actionState;
+      const [primary, ...rest] = actionsFor(job);
+      const buttonFor = (action: NonNullable<typeof primary>) => {
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = a.danger ? "action danger" : "action";
-        btn.dataset.action = a.action;
+        btn.className = action.danger ? "action danger" : "action";
+        btn.dataset.action = action.action;
         btn.dataset.id = job.id;
-        btn.textContent = a.label;
-        this.actions.appendChild(btn);
+        btn.textContent = action.label;
+        return btn;
+      };
+      this.actions.replaceChildren();
+      if (primary) this.actions.append(buttonFor(primary));
+      if (rest.length) {
+        const menu = document.createElement("details");
+        menu.className = "job-menu";
+        const toggle = document.createElement("summary");
+        toggle.textContent = "···";
+        toggle.setAttribute("aria-label", "更多操作");
+        const panel = document.createElement("div");
+        panel.className = "job-menu-panel";
+        panel.append(...rest.map(buttonFor));
+        menu.append(toggle, panel);
+        this.actions.append(menu);
       }
     }
   }
@@ -229,7 +294,7 @@ class JobRow {
    *  The `has-pick` class adds the checkbox column; without it the grid would
    *  reserve space for a hidden input that is not a grid item at all. */
   setPicked(on: boolean, selectable: boolean): void {
-    this.pick.hidden = !selectable;
+    this.pick.parentElement!.hidden = !selectable;
     this.el.classList.toggle("has-pick", selectable);
     this.pick.checked = on;
     this.el.classList.toggle("is-picked", on);

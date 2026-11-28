@@ -1,6 +1,4 @@
-"""Draws the Guiliu app icon: an amber tile with a download arrow over three
-converging streams. Run from the repo root: python scripts/make_icon.py
-"""
+"""Draw the Guiliu icon and its Windows and browser variants."""
 
 from pathlib import Path
 
@@ -8,54 +6,40 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
 ICON_DIR = ROOT / "src-tauri" / "icons"
+EXTENSION_DIR = ROOT / "extension"
 
-AMBER = (232, 176, 75, 255)
-INK = (26, 20, 8, 255)
+OUTLINE = "#446375"
+TILE = "#142b3c"
+STREAM = "#62c7bc"
+ARROW = "#b3f8de"
 SIZE = 1024
 
 
-def rounded(draw: ImageDraw.ImageDraw, box, radius, fill):
-    draw.rounded_rectangle(box, radius=radius, fill=fill)
+def stroke(draw: ImageDraw.ImageDraw, points, width: int, fill: str) -> None:
+    draw.line(points, fill=fill, width=width, joint="curve")
+    radius = width / 2
+    for x, y in (points[0], points[-1]):
+        draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=fill)
 
 
 def draw_icon(size: int) -> Image.Image:
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    pad = int(size * 0.055)
-    rounded(d, (pad, pad, size - pad, size - pad), int(size * 0.22), AMBER)
+    draw = ImageDraw.Draw(img)
+    pad = size * 0.045
+    draw.rounded_rectangle((pad, pad, size - pad, size - pad), radius=size * 0.225,
+                           fill=TILE, outline=OUTLINE, width=round(size * 0.027))
 
-    cx = size / 2
-    # Three streams narrowing toward the arrow, suggesting converging flows.
-    for i, spread in enumerate((0.30, 0.22, 0.14)):
-        y = size * (0.30 + i * 0.075)
-        half = size * spread
-        width = int(size * 0.035)
-        d.line([(cx - half, y), (cx + half, y)], fill=(*INK[:3], 90 - i * 20), width=width)
-
-    # Arrow shaft + head.
-    shaft_top = size * 0.30
-    shaft_bottom = size * 0.60
-    d.rounded_rectangle(
-        (cx - size * 0.035, shaft_top, cx + size * 0.035, shaft_bottom),
-        radius=int(size * 0.035),
-        fill=INK,
-    )
-    head_y = size * 0.58
-    d.polygon(
-        [
-            (cx - size * 0.16, head_y),
-            (cx + size * 0.16, head_y),
-            (cx, size * 0.80),
-        ],
-        fill=INK,
-    )
-
-    # Base line: the "sink" the streams flow into.
-    d.rounded_rectangle(
-        (cx - size * 0.20, size * 0.845, cx + size * 0.20, size * 0.875),
-        radius=int(size * 0.015),
-        fill=(*INK[:3], 160),
-    )
+    # Two side streams join a single download arrow. Rounded endpoints and an
+    # open gap above the landing bar keep the mark readable at 16px.
+    for side in (1, -1):
+        branch = [(0.50 + side * x, y) for x, y in
+                  [(0.216, 0.296), (0.147, 0.296), (0.108, 0.319),
+                   (0.058, 0.385), (0.030, 0.415), (0, 0.43)]]
+        stroke(draw, [(x * size, y * size) for x, y in branch], round(size * 0.078), STREAM)
+    stroke(draw, [(size * 0.50, size * y) for y in (0.238, 0.624)], round(size * 0.094), ARROW)
+    stroke(draw, [(size * x, size * y) for x, y in [(0.38, 0.555), (0.50, 0.674), (0.62, 0.555)]],
+           round(size * 0.094), ARROW)
+    stroke(draw, [(size * x, size * 0.812) for x in (0.30, 0.70)], round(size * 0.068), STREAM)
     return img
 
 
@@ -66,7 +50,10 @@ def main() -> None:
     sizes = [16, 24, 32, 48, 64, 128, 256]
     master.save(ICON_DIR / "icon.ico", sizes=[(s, s) for s in sizes])
     for s in (32, 128, 256):
-        master.resize((s, s), Image.LANCZOS).save(ICON_DIR / f"{s}x{s}.png")
+        icon = master.resize((s, s), Image.LANCZOS)
+        icon.save(ICON_DIR / f"{s}x{s}.png")
+        if s in (32, 128):
+            icon.save(EXTENSION_DIR / f"icon{s}.png")
     master.resize((256, 256), Image.LANCZOS).save(ICON_DIR / "128x128@2x.png")
     # SquareStoreLogo assets are required by the Windows bundle manifest.
     for name, s in (("Square30x30Logo.png", 30), ("Square44x44Logo.png", 44),

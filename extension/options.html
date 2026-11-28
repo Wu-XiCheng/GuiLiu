@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>归流 · 下载接管规则</title>
+  <link rel="stylesheet" href="surface.css" />
+</head>
+<body class="options">
+  <h1>下载接管规则</h1>
+  <p>规则仅用于自动接管。网页按钮和右键菜单仍可手动发送链接。</p>
+  <form id="rules-form">
+    <label for="extensions">接管的文件类型</label>
+    <p id="extensions-help">空格或换行分隔。填 * 接管所有文件类型，留空关闭所有类型的自动接管。</p>
+    <textarea id="extensions" maxlength="4096" aria-describedby="extensions-help" spellcheck="false"></textarea>
+    <label for="excludedSites">跳过的站点</label>
+    <p id="sites-help">填域名。example.com 匹配该域名，*.example.com 也匹配其子域名。</p>
+    <textarea id="excludedSites" maxlength="8192" aria-describedby="sites-help" spellcheck="false"></textarea>
+    <label for="excludedAddresses">跳过的下载地址</label>
+    <p id="addresses-help">填完整地址。末尾加 * 匹配该前缀，每行一条。</p>
+    <textarea id="excludedAddresses" maxlength="16384" aria-describedby="addresses-help" spellcheck="false"></textarea>
+    <button type="submit">保存规则</button>
+    <button id="reset" type="button">恢复默认</button>
+    <p id="status" role="status"></p>
+  </form>
+  <script type="module" src="options.js"></script>
+</body>
+</html>
