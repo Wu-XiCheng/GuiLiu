@@ -1,10 +1,16 @@
 # 归流 · GuiLiu
 
+**简体中文** · [English](README.en.md)
+
 一个受够了付费墙的分片并发下载器。Tauri 2 做壳，Go 写引擎；不吃 Node 服务，空闲时引擎常驻 35 MB 上下。
 
-![version](https://img.shields.io/badge/version-0.7.0-fe6e00) ![engine](https://img.shields.io/badge/engine-Go%201.26-00add8) ![shell](https://img.shields.io/badge/shell-Tauri%202-24c8db)
+[![version](https://img.shields.io/github/v/release/Wu-XiCheng/GuiLiu)](https://github.com/Wu-XiCheng/GuiLiu/releases/latest) ![engine](https://img.shields.io/badge/engine-Go%201.26-00add8) ![shell](https://img.shields.io/badge/shell-Tauri%202-24c8db)
 
 ![归流 0.7.0](docs/screenshot-0.7.0.png)
+
+## 安装
+
+在 [最新发行版](https://github.com/Wu-XiCheng/GuiLiu/releases/latest) 的 Assets 中选择 Windows x64 安装包 `GuiLiu-<版本>-windows-x64-setup.exe`。安装包内置 Chrome 和 Edge 扩展，安装方法见下文。Android 投递助手可单独下载，文件名为 `GuiLiu-Share-<版本>-android.apk`。
 
 ## 它是什么
 
