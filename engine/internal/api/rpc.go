@@ -228,8 +228,8 @@ func (s *Server) addRPCDownload(method string, params []json.RawMessage) (any, e
 		return job.ID, err
 	}
 	u, err := url.Parse(uri)
-	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return nil, errors.New("Expected an HTTP(S) or magnet URI")
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "ftp" && u.Scheme != "ftps") || u.User != nil {
+		return nil, errors.New("Expected an HTTP(S), FTP(S), or magnet URI without embedded credentials")
 	}
 	connections, _ := strconv.Atoi(options["split"])
 	job, err := s.mgr.CreatePlanned(uri, "", options["out"], connections, "", plan)

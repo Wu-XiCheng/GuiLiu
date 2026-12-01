@@ -91,7 +91,11 @@ func (c *Client) AddMetainfo(meta *metainfo.MetaInfo) (*torrent.Torrent, error) 
 	if err != nil {
 		return nil, err
 	}
-	return cl.AddTorrent(meta)
+	spec, err := torrent.TorrentSpecFromMetaInfoErr(meta)
+	if err != nil {
+		return nil, err
+	}
+	return addDownloadTorrent(cl, spec)
 }
 
 // AddMagnet registers a magnet link and returns its torrent handle. The
@@ -101,7 +105,11 @@ func (c *Client) AddMagnet(uri string) (*torrent.Torrent, error) {
 	if err != nil {
 		return nil, err
 	}
-	t, err := cl.AddMagnet(uri)
+	spec, err := torrent.TorrentSpecFromMagnetUri(uri)
+	if err != nil {
+		return nil, fmt.Errorf("parse magnet: %w", err)
+	}
+	t, err := addDownloadTorrent(cl, spec)
 	if err != nil {
 		return nil, fmt.Errorf("add magnet: %w", err)
 	}
@@ -112,19 +120,11 @@ func (c *Client) AddMagnet(uri string) (*torrent.Torrent, error) {
 // metaDir so a paused task can be resumed after a restart without the user
 // having to pick it again.
 func (c *Client) AddSeedBytes(name string, data []byte) (*torrent.Torrent, error) {
-	cl, err := c.handle()
-	if err != nil {
-		return nil, err
-	}
 	path, err := c.StoreSeed(name, data)
 	if err != nil {
 		return nil, err
 	}
-	t, err := cl.AddTorrentFromFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("load torrent file: %w", err)
-	}
-	return t, nil
+	return c.AddSeedFile(path)
 }
 
 // AddSeedFile loads a .torrent already on disk (used when resuming).
@@ -133,11 +133,21 @@ func (c *Client) AddSeedFile(path string) (*torrent.Torrent, error) {
 	if err != nil {
 		return nil, err
 	}
-	t, err := cl.AddTorrentFromFile(path)
+	meta, err := metainfo.LoadFromFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("load torrent file: %w", err)
 	}
-	return t, nil
+	spec, err := torrent.TorrentSpecFromMetaInfoErr(meta)
+	if err != nil {
+		return nil, err
+	}
+	return addDownloadTorrent(cl, spec)
+}
+
+func addDownloadTorrent(cl *torrent.Client, spec *torrent.TorrentSpec) (*torrent.Torrent, error) {
+	spec.DisallowDataUpload = true
+	t, _, err := cl.AddTorrentSpec(spec)
+	return t, err
 }
 
 // AddPeers dials the given host:port endpoints. Manual peers are how a task

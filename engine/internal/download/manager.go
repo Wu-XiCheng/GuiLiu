@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/anacrolix/torrent"
 	"guiliu/engine/internal/bittorrent"
 	"guiliu/engine/internal/config"
 	"guiliu/engine/internal/ratelimit"
@@ -33,9 +34,13 @@ type Manager struct {
 	client  *http.Client
 	// torrents is the lazily started bittorrent client shared by every magnet or
 	// seed task; an install that only uses HTTP never creates it.
-	torrents *bittorrent.Client
-	settings *config.Store
-	stateDir string
+	torrents      *bittorrent.Client
+	seeds         seedManager
+	settings      *config.Store
+	stateDir      string
+	policyMu      sync.Mutex
+	siteLogins    *config.SiteLogins
+	siteLoginsErr error
 
 	subsMu sync.Mutex
 	subs   map[chan struct{}]struct{}
@@ -65,14 +70,16 @@ func NewManager(settings *config.Store, dataDir string) (*Manager, error) {
 	}
 	m := &Manager{
 		jobs:         make(map[string]*Job),
-		sched:        newScheduler(settings.Get().MaxConcurrent),
+		sched:        newScheduler(),
 		limiter:      ratelimit.New(),
 		siteLimiters: make(map[string]*ratelimit.Limiter),
 		settings:     settings,
 		stateDir:     stateDir,
 		subs:         make(map[chan struct{}]struct{}),
 		stopCh:       make(chan struct{}),
+		seeds:        seedManager{active: make(map[*torrent.Torrent]*Job)},
 	}
+	m.siteLogins, m.siteLoginsErr = config.OpenSiteLogins(settings.DataDir())
 	m.client = m.newClient()
 	m.torrents = bittorrent.NewWithNetwork(func() string {
 		dir, err := m.settings.DownloadDir()
@@ -81,10 +88,11 @@ func NewManager(settings *config.Store, dataDir string) (*Manager, error) {
 		}
 		return dir
 	}, filepath.Join(dataDir, "torrents"), func() config.BTNetwork { return *m.settings.Get().BTNetwork })
-	m.ApplySettings()
 	if err := m.load(); err != nil {
 		log.Printf("guiliu: loading saved jobs: %v", err)
 	}
+	m.ApplySettings()
+	m.restoreSeeds()
 	go m.loop()
 	return m, nil
 }
@@ -94,13 +102,16 @@ func (m *Manager) BTNetwork() bittorrent.NetworkStatus { return m.torrents.Netwo
 // ApplySettings pushes the parts of settings that affect live transfers (the
 // concurrency cap and the bandwidth ceiling) into the runtime.
 func (m *Manager) ApplySettings() {
+	m.policyMu.Lock()
+	defer m.policyMu.Unlock()
 	s := m.settings.Get()
-	m.sched.setPolicy(s.MaxConcurrent, s.QueuePaused, s.QueueWindow)
 	m.limiter.SetBytesPerSec(int64(s.SpeedLimitKBps) * 1024)
 	m.rebuildSiteLimiters(s.SiteLimits)
 	if s.AfterAllDone == "" {
 		m.CancelPower()
 	}
+	m.sched.setPolicy(s)
+	m.notify()
 }
 
 func (m *Manager) connectionLimit(connections int, addresses ...string) int {
@@ -202,7 +213,7 @@ func (m *Manager) newClient() *http.Client {
 		ForceAttemptHTTP2:     true,
 		DisableCompression:    true,
 	}
-	return &http.Client{Transport: tr}
+	return &http.Client{Transport: loginTransport{base: tr, logins: m.siteLogins}}
 }
 
 // defaultConnections is the per-job connection count from settings.
@@ -235,9 +246,16 @@ func (m *Manager) CreateHTTP(rawURL, sourceURL, dir, fileName string, connection
 	if !strings.Contains(rawURL, "://") {
 		rawURL = "https://" + rawURL
 	}
+	if strings.HasPrefix(strings.ToLower(rawURL), "ftp://") || strings.HasPrefix(strings.ToLower(rawURL), "ftps://") {
+		return m.createFTP(rawURL, dir, fileName, priority, plan)
+	}
 	u, err := neturl.Parse(rawURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return JobView{}, errors.New("only http(s) URLs are supported")
+	}
+	mirrors, digest, err := validateMirrors(rawURL, plan.Mirrors, plan.SHA256)
+	if err != nil {
+		return JobView{}, err
 	}
 	if connections <= 0 {
 		connections = m.defaultConnections()
@@ -251,6 +269,7 @@ func (m *Manager) CreateHTTP(rawURL, sourceURL, dir, fileName string, connection
 	}
 	j := newJob(m, rawURL, dir, strings.TrimSpace(fileName), connections)
 	j.sourceURL = sourceURL
+	j.mirrors, j.expectedSHA256 = mirrors, digest
 	j.dirAuto = automatic
 	j.priority = normalizePriority(priority)
 	return m.addPlanned(j, plan), nil
@@ -342,7 +361,7 @@ func (m *Manager) CreatePlannedTorrent(magnet string, seedData []byte, seedName,
 }
 
 func (m *Manager) addPlanned(j *Job, plan Plan) JobView {
-	j.queueSeq.Store(m.nextQueueSeq())
+	j.queueID = m.settings.ResolveQueueID(plan.QueueID)
 	if plan.Later {
 		j.status = StatusPaused
 	} else if plan.StartAt != nil {
@@ -351,6 +370,7 @@ func (m *Manager) addPlanned(j *Job, plan Plan) JobView {
 	}
 
 	m.mu.Lock()
+	j.queueSeq.Store(m.nextQueueSeq())
 	m.jobs[j.ID] = j
 	m.order = append([]string{j.ID}, m.order...)
 	m.mu.Unlock()
@@ -547,38 +567,32 @@ func strongETag(tag string) bool {
 // unknown are ignored; jobs missing from the list keep their relative spots
 // after the listed ones.
 func (m *Manager) SetOrder(ids []string) error {
-	m.mu.RLock()
-	existing := make(map[string]*Job, len(m.jobs))
-	for id, j := range m.jobs {
-		existing[id] = j
-	}
-	m.mu.RUnlock()
-
-	seen := make(map[string]bool, len(ids))
-	seq := int64(0)
+	m.mu.Lock()
+	ordered := make([]*Job, 0, len(m.jobs))
+	seen := make(map[string]bool, len(m.jobs))
 	for _, id := range ids {
-		j, ok := existing[id]
-		if !ok || seen[id] {
-			continue
-		}
-		seen[id] = true
-		seq++
-		j.queueSeq.Store(seq)
-	}
-	for id, j := range existing {
-		if seen[id] {
-			continue
-		}
-		seq++
-		j.queueSeq.Store(seq)
-		j.saveState()
-	}
-	for _, id := range ids {
-		if j, ok := existing[id]; ok && seen[id] {
-			j.saveState()
+		if job, ok := m.jobs[id]; ok && !seen[id] {
+			ordered = append(ordered, job)
+			seen[id] = true
 		}
 	}
-	m.queueSeq.Store(seq)
+	firstUnlisted := len(ordered)
+	for _, id := range m.order {
+		if !seen[id] {
+			ordered = append(ordered, m.jobs[id])
+		}
+	}
+	unlisted := ordered[firstUnlisted:]
+	sort.SliceStable(unlisted, func(i, k int) bool { return unlisted[i].queueSeq.Load() < unlisted[k].queueSeq.Load() })
+	m.sched.mu.Lock()
+	for _, job := range ordered {
+		job.queueSeq.Store(m.nextQueueSeq())
+	}
+	m.sched.mu.Unlock()
+	for _, job := range ordered {
+		job.saveState()
+	}
+	m.mu.Unlock()
 	m.sched.kick()
 	m.notify()
 	return nil
@@ -613,6 +627,8 @@ func (m *Manager) Remove(id string) error {
 
 	j.mu.Lock()
 	st := j.status
+	j.seed.Enabled = false
+	j.stopSeedingLocked()
 	cancel, done := j.cancel, j.done
 	j.mu.Unlock()
 	if (st == StatusDownloading || st == StatusQueued) && cancel != nil {
@@ -730,6 +746,7 @@ func (m *Manager) Close() {
 	m.stopOnce.Do(func() { close(m.stopCh) })
 	m.sched.close()
 	m.pauseJobs(true)
+	m.stopSeeds()
 	m.torrents.Close()
 }
 
@@ -764,6 +781,7 @@ func (m *Manager) load() error {
 	for _, it := range all {
 		m.jobs[it.j.ID] = it.j
 		m.order = append(m.order, it.j.ID)
+		m.queueSeq.Store(max(m.queueSeq.Load(), it.j.queueSeq.Load()))
 	}
 	m.mu.Unlock()
 	for _, it := range all {
@@ -779,6 +797,7 @@ func jobFromPersisted(m *Manager, p *persistedJob) *Job {
 		ID:                 p.ID,
 		URL:                p.URL,
 		finalURL:           p.FinalURL,
+		mirrors:            p.Mirrors,
 		sourceURL:          p.SourceURL,
 		strictResume:       p.StrictResume,
 		checksum:           p.Checksum,
@@ -788,6 +807,8 @@ func jobFromPersisted(m *Manager, p *persistedJob) *Job {
 		expectedSHA256:     p.ExpectedSHA256,
 		issue:              p.Issue,
 		zipSelection:       p.ZIPSelection,
+		site:               p.Site,
+		siteProgress:       p.SiteProgress,
 		fileName:           p.FileName,
 		path:               p.Path,
 		dir:                p.Dir,
@@ -800,6 +821,7 @@ func jobFromPersisted(m *Manager, p *persistedJob) *Job {
 		contentType:        p.ContentType,
 		connections:        p.Connections,
 		priority:           normalizePriority(p.Priority),
+		queueID:            p.QueueID,
 		kind:               p.Kind,
 		infoHash:           p.InfoHash,
 		magnet:             p.Magnet,
@@ -811,6 +833,7 @@ func jobFromPersisted(m *Manager, p *persistedJob) *Job {
 		selectTorrentFiles: p.SelectTorrentFiles,
 		bt:                 TorrentDiagnostics{MetadataReady: p.Kind == KindTorrent && p.TotalSize > 0, AwaitingFiles: p.AwaitingTorrentFiles, FileCount: len(p.TorrentFileList)},
 		torrentDone:        p.TorrentDone,
+		seed:               p.Seed,
 		status:             p.Status,
 		errMsg:             p.Error,
 		segments:           p.Segments,

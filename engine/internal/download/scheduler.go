@@ -16,15 +16,13 @@ type scheduler struct {
 	blocked bool
 	closed  bool
 	window  config.QueueWindow
-	running int
+	queues  map[string]config.DownloadQueue
+	running map[*Job]string
 	waiting []*Job
 }
 
-func newScheduler(limit int) *scheduler {
-	if limit < 1 {
-		limit = 1
-	}
-	return &scheduler{limit: limit}
+func newScheduler() *scheduler {
+	return &scheduler{blocked: true, running: make(map[*Job]string)}
 }
 
 // enqueue adds a job to the waiting set and starts whatever fits.
@@ -36,16 +34,26 @@ func (s *scheduler) enqueue(j *Job) {
 }
 
 // setPolicy updates the dispatch window and concurrency cap together.
-func (s *scheduler) setPolicy(n int, blocked bool, window config.QueueWindow) {
-	if n < 1 {
-		n = 1
+func (s *scheduler) setPolicy(settings config.Settings) {
+	queues := make(map[string]config.DownloadQueue, len(settings.DownloadQueues))
+	for _, queue := range settings.DownloadQueues {
+		queues[queue.ID] = queue
 	}
 	s.mu.Lock()
-	s.limit = n
-	s.blocked = blocked
-	s.window = window
+	s.limit = max(1, settings.MaxConcurrent)
+	s.blocked = settings.QueuePaused
+	s.window = settings.QueueWindow
+	s.queues = queues
 	s.mu.Unlock()
 	s.dispatch()
+}
+
+// queueLocked also handles tasks retained from a deleted queue.
+func (s *scheduler) queueLocked(id string) config.DownloadQueue {
+	if queue, ok := s.queues[id]; ok {
+		return queue
+	}
+	return s.queues[config.DefaultQueueID]
 }
 
 func (s *scheduler) close() {
@@ -78,16 +86,28 @@ func (s *scheduler) dispatch() {
 		clear(s.waiting[len(waiting):])
 		s.waiting = waiting
 		now := time.Now()
-		if s.closed || s.blocked || !s.window.Allows(now) || s.running >= s.limit || len(s.waiting) == 0 {
+		if s.closed || s.blocked || !s.window.Allows(now) || len(s.running) >= s.limit || len(s.waiting) == 0 {
 			s.mu.Unlock()
 			return
 		}
-		choice, rank, seq := -1, 0, int64(0)
+		running := make(map[string]int, len(s.running))
+		for _, id := range s.running {
+			running[s.queueLocked(id).ID]++
+		}
+		choice, rank, seq, queueID := -1, 0, int64(0), ""
 		for index, job := range s.waiting {
-			candidate, ready := job.readyRank(now)
+			if _, active := s.running[job]; active {
+				continue
+			}
+			candidate, ready, id := job.dispatchInfo(now)
+			queue := s.queueLocked(id)
+			if !ready || queue.Paused || !queue.Window.Allows(now) ||
+				(queue.MaxConcurrent > 0 && running[queue.ID] >= queue.MaxConcurrent) {
+				continue
+			}
 			position := job.queueSeq.Load()
-			if ready && (choice < 0 || candidate < rank || (candidate == rank && (position < seq || (position == seq && job.createdAt.Before(s.waiting[choice].createdAt))))) {
-				choice, rank, seq = index, candidate, position
+			if choice < 0 || candidate < rank || (candidate == rank && (position < seq || (position == seq && job.createdAt.Before(s.waiting[choice].createdAt)))) {
+				choice, rank, seq, queueID = index, candidate, position, id
 			}
 		}
 		if choice < 0 {
@@ -95,13 +115,16 @@ func (s *scheduler) dispatch() {
 			return
 		}
 		j := s.waiting[choice]
-		s.waiting = append(s.waiting[:choice], s.waiting[choice+1:]...)
-		s.running++
+		copy(s.waiting[choice:], s.waiting[choice+1:])
+		s.waiting[len(s.waiting)-1] = nil
+		s.waiting = s.waiting[:len(s.waiting)-1]
+		s.running[j] = queueID
 		s.mu.Unlock()
 		go func() {
 			j.execute()
 			s.mu.Lock()
-			s.running--
+			delete(s.running, j)
+			j.closeDone()
 			s.mu.Unlock()
 			s.dispatch()
 		}()

@@ -34,7 +34,12 @@ export interface JobView {
   status: JobStatus;
   priority: Priority;
   queueSeq: number;
-  kind: "http" | "torrent" | "media" | "zip";
+  queueId: string;
+  kind: "http" | "torrent" | "media" | "zip" | "ftp" | "site";
+  mirrors?: string[];
+  expectedSha256?: string;
+  site?: { files: number; skipped: number };
+  seed?: { enabled: boolean; active: boolean; uploaded: number; error?: string };
   category: CategoryKind;
   infoHash?: string;
   magnet?: string;
@@ -49,6 +54,22 @@ export interface JobView {
   updatedAt: string;
   completedAt?: string;
   startAt?: string;
+}
+
+export interface SiteLogin {
+  origin: string;
+  mode: "password" | "cookie";
+  username?: string;
+}
+
+export interface AppUpdate {
+  current: string;
+  latest: string;
+  available: boolean;
+  page: string;
+  installer?: string;
+  installerSha256?: string;
+  publishedAt: string;
 }
 
 export interface TorrentFile { index: number; name: string; size: number }
@@ -111,9 +132,18 @@ export interface Settings {
   afterAllDone: AfterAllDone;
   queuePaused?: boolean;
   queueWindow: { start: string; end: string };
+  downloadQueues?: DownloadQueue[];
   torrentTrackers?: string[];
   downloadPresets?: DownloadPreset[];
   btNetwork?: { port: number; disableIPv6: boolean; portMapping: boolean; bootstrapTrackers: boolean };
+}
+
+export interface DownloadQueue {
+  id: string;
+  name: string;
+  maxConcurrent: number;
+  paused: boolean;
+  window: Settings["queueWindow"];
 }
 
 export interface BTNetworkStatus {

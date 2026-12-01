@@ -24,12 +24,14 @@ type Job struct {
 	ID  string
 	URL string
 
-	mu        sync.RWMutex
-	finalURL  string
-	sourceURL string
-	fileName  string
-	path      string
-	dir       string
+	mu            sync.RWMutex
+	finalURL      string
+	mirrors       []string
+	mirrorSources []mirrorSource
+	sourceURL     string
+	fileName      string
+	path          string
+	dir           string
 	// dirAuto means the destination directory came from settings, so the
 	// category rule may pick a subfolder for it. dirSorted makes that happen
 	// once: a re-prepare after a changed remote file must not nest folders.
@@ -48,6 +50,8 @@ type Job struct {
 	expectedSHA256  string
 	fingerprinting  bool
 	zipSelection    *zipSelection
+	site            *SiteOptions
+	siteProgress    SiteProgress
 	issue           string
 	issueAt         time.Time
 	transferStarted time.Time
@@ -55,6 +59,7 @@ type Job struct {
 	diskWriters     atomic.Int32
 	connections     int
 	priority        string
+	queueID         string
 	// kind is KindHTTP for direct links and KindTorrent for magnet/seed tasks.
 	// Torrent jobs carry their own progress counter and peer table because they
 	// never build a segment list.
@@ -63,6 +68,9 @@ type Job struct {
 	seedPath           string
 	infoHash           string
 	torrent            *torrent.Torrent
+	seed               SeedView
+	seedContext        context.Context
+	seedCancel         context.CancelFunc
 	torrentDone        int64
 	peers              int
 	trackers           []string
@@ -152,56 +160,69 @@ func (j *Job) view() JobView {
 		speed = j.speed.current()
 	}
 	categoryName := j.fileName
-	if categoryName == "" && j.kind == KindHTTP {
+	if categoryName == "" && (j.kind == KindHTTP || j.kind == KindFTP) {
 		categoryName = fileNameFromURL(j.URL)
 	}
 	if j.kind == KindMedia && categoryName == "" {
 		categoryName = "video.mp4"
 	}
 	var bt *TorrentDiagnostics
+	var seed *SeedView
 	if j.kind == KindTorrent {
 		status := j.bt
 		bt = &status
+		value := j.seed
+		seed = &value
+	}
+	var site *SiteProgress
+	if j.kind == KindSite {
+		progress := j.siteProgress
+		site = &progress
 	}
 	archiveEntry := ""
 	if j.zipSelection != nil {
 		archiveEntry = j.zipSelection.Name
 	}
 	return JobView{
-		ID:            j.ID,
-		URL:           j.URL,
-		FinalURL:      j.finalURL,
-		SourceURL:     j.sourceURL,
-		Checksum:      j.checksum,
-		Fingerprint:   j.fingerprint,
-		Diagnosis:     j.diagnosisLocked(speed),
-		ArchiveEntry:  archiveEntry,
-		FileName:      j.fileName,
-		Path:          j.path,
-		Dir:           j.dir,
-		TotalSize:     j.totalSize,
-		Downloaded:    dl,
-		Speed:         speed,
-		Connections:   j.connections,
-		Priority:      j.priority,
-		QueueSeq:      j.queueSeq.Load(),
-		Kind:          j.kind,
-		Category:      kindForFile(categoryName),
-		InfoHash:      j.infoHash,
-		Magnet:        j.magnet,
-		Trackers:      append([]string(nil), j.trackers...),
-		PublicMagnet:  j.publicMagnet,
-		BT:            bt,
-		Peers:         j.peers,
-		SupportsRange: j.supportsRange,
-		Status:        j.status,
-		Error:         j.errMsg,
-		ContentType:   j.contentType,
-		Segments:      segs,
-		CreatedAt:     j.createdAt,
-		UpdatedAt:     j.updatedAt,
-		CompletedAt:   j.completedAt,
-		StartAt:       j.startAt,
+		ID:             j.ID,
+		URL:            j.URL,
+		FinalURL:       j.finalURL,
+		Mirrors:        append([]string(nil), j.mirrors...),
+		ExpectedSHA256: j.expectedSHA256,
+		SourceURL:      j.sourceURL,
+		Checksum:       j.checksum,
+		Fingerprint:    j.fingerprint,
+		Diagnosis:      j.diagnosisLocked(speed),
+		Site:           site,
+		ArchiveEntry:   archiveEntry,
+		FileName:       j.fileName,
+		Path:           j.path,
+		Dir:            j.dir,
+		TotalSize:      j.totalSize,
+		Downloaded:     dl,
+		Speed:          speed,
+		Connections:    j.connections,
+		Priority:       j.priority,
+		QueueID:        j.mgr.settings.ResolveQueueID(j.queueID),
+		QueueSeq:       j.queueSeq.Load(),
+		Kind:           j.kind,
+		Category:       kindForFile(categoryName),
+		InfoHash:       j.infoHash,
+		Magnet:         j.magnet,
+		Trackers:       append([]string(nil), j.trackers...),
+		PublicMagnet:   j.publicMagnet,
+		Seed:           seed,
+		BT:             bt,
+		Peers:          j.peers,
+		SupportsRange:  j.supportsRange,
+		Status:         j.status,
+		Error:          j.errMsg,
+		ContentType:    j.contentType,
+		Segments:       segs,
+		CreatedAt:      j.createdAt,
+		UpdatedAt:      j.updatedAt,
+		CompletedAt:    j.completedAt,
+		StartAt:        j.startAt,
 	}
 }
 
@@ -212,7 +233,7 @@ func (j *Job) downloaded() int64 {
 }
 
 func (j *Job) downloadedLocked() int64 {
-	if j.kind == KindTorrent || j.kind == KindMedia {
+	if j.kind == KindTorrent || j.kind == KindMedia || j.kind == KindSite {
 		return j.torrentDone
 	}
 	if len(j.segDone) == 0 {
@@ -269,10 +290,10 @@ func (j *Job) stopped() bool {
 	return j.ctx == nil || j.ctx.Err() != nil
 }
 
-func (j *Job) readyRank(now time.Time) (int, bool) {
+func (j *Job) dispatchInfo(now time.Time) (rank int, ready bool, queueID string) {
 	j.mu.RLock()
 	defer j.mu.RUnlock()
-	return priorityRank(j.priority), j.startAt == nil || !j.startAt.After(now)
+	return priorityRank(j.priority), j.startAt == nil || !j.startAt.After(now), j.queueID
 }
 
 // closeDone finishes the "run instance" exactly once, whether the job ran or
@@ -288,7 +309,6 @@ func (j *Job) closeDone() {
 
 // execute is the run body once the scheduler grants a concurrency slot.
 func (j *Job) execute() {
-	defer j.closeDone()
 	defer j.flush()
 	j.mu.Lock()
 	j.startAt = nil
@@ -302,6 +322,14 @@ func (j *Job) execute() {
 	}
 	if j.kind == KindMedia {
 		j.executeMedia()
+		return
+	}
+	if j.kind == KindSite {
+		j.executeSite()
+		return
+	}
+	if j.kind == KindFTP {
+		j.executeFTP()
 		return
 	}
 	if j.kind == KindZIP {
@@ -474,7 +502,7 @@ func (j *Job) flush() {
 func (j *Job) prepare() error {
 	j.setStatus(StatusQueued)
 
-	p, err := Probe(j.ctx, j.mgr.client, j.URL)
+	p, mirrorSources, err := j.probeSources(j.ctx)
 	if err != nil {
 		return err
 	}
@@ -486,15 +514,19 @@ func (j *Job) prepare() error {
 		j.totalSize != p.Size || j.etag != p.ETag) {
 		return replacementChangedError
 	}
+	j.mirrorSources = mirrorSources
 	changed := false
 	if j.totalSize > 0 {
 		if p.Size >= 0 && p.Size != j.totalSize {
 			changed = true
 		}
-		if p.ETag != "" && j.etag != "" && p.ETag != j.etag {
+		if len(j.mirrors) != 0 {
+			changed = changed || j.supportsRange != p.Ranges
+		}
+		if len(j.mirrors) == 0 && p.ETag != "" && j.etag != "" && p.ETag != j.etag {
 			changed = true
 		}
-		if !j.strictResume && p.LastModified != "" && j.lastModified != "" && p.LastModified != j.lastModified {
+		if len(j.mirrors) == 0 && !j.strictResume && p.LastModified != "" && j.lastModified != "" && p.LastModified != j.lastModified {
 			changed = true
 		}
 	}
@@ -551,7 +583,11 @@ func (j *Job) prepare() error {
 		if j.connections <= 0 {
 			j.connections = j.mgr.defaultConnections()
 		}
-		j.connections = j.mgr.connectionLimit(j.connections, j.URL, p.FinalURL)
+		addresses := []string{j.URL, p.FinalURL}
+		for _, source := range mirrorSources {
+			addresses = append(addresses, source.url)
+		}
+		j.connections = j.mgr.connectionLimit(j.connections, addresses...)
 		j.segments = buildSegments(p.Size, p.Ranges, j.connections)
 		j.segDone = nil
 	}
@@ -615,6 +651,15 @@ func (j *Job) downloadSegment(ctx context.Context, idx int, file *os.File) error
 	if rawURL == "" {
 		rawURL = j.URL
 	}
+	sources := []string{rawURL}
+	if len(j.mirrorSources) > 0 {
+		sources = sources[:0]
+		for _, source := range j.mirrorSources {
+			if !ranges || source.ranges {
+				sources = append(sources, source.url)
+			}
+		}
+	}
 	j.mu.RUnlock()
 
 	if seg.End >= 0 && seg.Done >= seg.Size() {
@@ -626,17 +671,25 @@ func (j *Job) downloadSegment(ctx context.Context, idx int, file *os.File) error
 		donePtr.Store(0)
 	}
 
-	const maxAttempts = 5
+	maxAttempts := max(5, len(sources)*2)
 	var lastErr error
+	ignoredRange := false
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := j.fetchInto(ctx, file, seg, ranges, rawURL, donePtr)
+		address := sources[(idx+attempt)%len(sources)]
+		err := j.fetchInto(ctx, file, seg, ranges, address, donePtr)
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, rangeIgnoredError) || errors.Is(err, replacementChangedError) {
+		if errors.Is(err, rangeIgnoredError) {
+			if len(j.mirrors) == 0 {
+				return err
+			}
+			ignoredRange = true
+		}
+		if errors.Is(err, replacementChangedError) {
 			return err
 		}
 		if ctx.Err() != nil {
@@ -648,7 +701,10 @@ func (j *Job) downloadSegment(ctx context.Context, idx int, file *os.File) error
 			j.issue, j.issueAt = diagnosis, time.Now()
 			j.mu.Unlock()
 		}
-		delay := time.Duration(300*(1<<attempt)) * time.Millisecond
+		if attempt+1 < len(sources) {
+			continue
+		}
+		delay := time.Duration(300*(1<<min(attempt, 5))) * time.Millisecond
 		if delay > 5*time.Second {
 			delay = 5 * time.Second
 		}
@@ -657,6 +713,9 @@ func (j *Job) downloadSegment(ctx context.Context, idx int, file *os.File) error
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+	}
+	if ignoredRange {
+		return rangeIgnoredError
 	}
 	return fmt.Errorf("segment %d: %w", idx, lastErr)
 }
@@ -693,6 +752,13 @@ func (j *Job) fetchInto(ctx context.Context, file *os.File, seg Segment, ranges 
 				parseContentRangeTotal(value) != j.totalSize || resp.Header.Get("ETag") != j.etag ||
 				!sameHTTPFilePath(rawURL, resp.Request.URL.String()) {
 				return replacementChangedError
+			}
+		}
+		if len(j.mirrors) != 0 && resp.StatusCode == http.StatusPartialContent {
+			value := resp.Header.Get("Content-Range")
+			start, end, ok := parseContentRange(value)
+			if !ok || start != seg.Start+done || end != seg.End || parseContentRangeTotal(value) != j.totalSize {
+				return errors.New("镜像返回的分片范围不匹配")
 			}
 		}
 		switch resp.StatusCode {
@@ -941,7 +1007,7 @@ func (j *Job) resume() error {
 }
 
 func (j *Job) canReplaceURLLocked() bool {
-	if j.kind != KindHTTP || j.completedAt != nil || (j.status != StatusPaused && j.status != StatusError) {
+	if j.kind != KindHTTP || len(j.mirrors) != 0 || j.completedAt != nil || (j.status != StatusPaused && j.status != StatusError) {
 		return false
 	}
 	if j.done == nil {

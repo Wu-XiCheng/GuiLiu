@@ -238,8 +238,10 @@ fn download_link<'a>(raw: &'a str, suffixes: &[String]) -> Option<&'a str> {
         return has_topic.then_some(text);
     }
     let (_, authority) = text.split_once("://")?;
-    if !matches!(url.scheme(), "http" | "https")
+    let ftp = matches!(url.scheme(), "ftp" | "ftps");
+    if !matches!(url.scheme(), "http" | "https" | "ftp" | "ftps")
         || authority.starts_with(['/', '\\'])
+        || (ftp && (url.query().is_some() || url.fragment().is_some()))
         || !url.username().is_empty()
         || url.password().is_some()
     {
@@ -256,7 +258,7 @@ fn download_link<'a>(raw: &'a str, suffixes: &[String]) -> Option<&'a str> {
     }
     // GitHub file viewers, repository names and release tags can end in a
     // file extension too. Its download routes put the actual filename last.
-    if matches!(host, "github.com" | "www.github.com") {
+    if !ftp && matches!(host, "github.com" | "www.github.com") {
         match path.nth(2) {
             Some("archive" | "raw") => {}
             Some("releases") if path.next() == Some("download") => {}
@@ -285,6 +287,8 @@ mod tests {
             "  http://127.0.0.1:8899/big.bin  ",
             "HTTPS://example.com/a.TAR.GZ?token=123#download",
             "https://example.com/files/book%2EPDF",
+            "ftp://example.com/a.zip",
+            "ftps://example.com/files/book.pdf",
             "https://github.com/team/tool/releases/download/v1/a.zip",
             "https://github.com/team/tool/archive/refs/tags/v1.zip",
             "magnet:?xt=urn%3Abtih%3A0123456789012345678901234567890123456789",
@@ -309,7 +313,8 @@ mod tests {
             "https://github.com/team/tool/blob/main/book.pdf?raw=true",
             "https://secure:password@example.com/download.zip",
             "hello world https://example.com/a.zip",
-            "ftp://example.com/a.zip",
+            "ftp://user:password@example.com/a.zip",
+            "ftps://example.com/a.zip?file=1",
             "https:///a.zip",
             "magnet:?dn=example",
             "",

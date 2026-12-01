@@ -5,6 +5,7 @@ import (
 	"net"
 
 	"github.com/anacrolix/torrent"
+	"golang.org/x/time/rate"
 	"guiliu/engine/internal/config"
 )
 
@@ -34,7 +35,8 @@ func (c *Client) NetworkStatus() NetworkStatus {
 func startNetwork(dir string, config config.BTNetwork) (*torrent.Client, NetworkStatus, error) {
 	cfg := torrent.NewDefaultClientConfig()
 	cfg.DataDir = dir
-	cfg.Seed = false
+	cfg.Seed = true
+	cfg.UploadRateLimiter = rate.NewLimiter(256*1024, 32*1024)
 	cfg.NoDefaultPortForwarding = !config.PortMapping
 	cfg.UpnpID = "GuiLiu BT"
 	cfg.EstablishedConnsPerTorrent = 80

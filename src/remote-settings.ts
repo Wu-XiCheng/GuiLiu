@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { api } from "./api";
 import type { RemoteSettings } from "./types";
 
@@ -52,7 +53,7 @@ export function wireRemoteSettings(copyText: (value: string, message: string) =>
     try {
       if (revokeAll) {
         await api.revokePhones();
-        phoneNotice("已撤销全部手机会话");
+        phoneNotice(tr("已撤销全部手机会话"));
       } else {
         const result = await api.pairPhone(endpoint.value);
         if (epoch !== phoneEpoch) return;
@@ -62,7 +63,7 @@ export function wireRemoteSettings(copyText: (value: string, message: string) =>
         phoneNotice("");
         phoneTimer = window.setTimeout(() => {
           clearCode();
-          phoneNotice("配对码已过期，可重新生成");
+          phoneNotice(tr("配对码已过期，可重新生成"));
         }, result.expiresIn * 1000);
       }
     } catch (error) {
@@ -76,7 +77,7 @@ export function wireRemoteSettings(copyText: (value: string, message: string) =>
   function revealSecret(visible: boolean): void {
     secret.type = visible ? "text" : "password";
     reveal.setAttribute("aria-pressed", String(visible));
-    reveal.textContent = visible ? "隐藏" : "显示";
+    reveal.textContent = visible ? tr("隐藏") : tr("显示");
   }
 
   function render(config: RemoteSettings): void {
@@ -94,7 +95,7 @@ export function wireRemoteSettings(copyText: (value: string, message: string) =>
     phoneButtons();
     secret.value = config.secret ?? "";
     revealSecret(false);
-    state.textContent = config.error || (config.running ? "远程服务已启动" : "远程服务已关闭");
+    state.textContent = config.error || (config.running ? tr("远程服务已启动") : tr("远程服务已关闭"));
     state.dataset.state = config.error ? "bad" : config.running ? "ok" : "";
   }
 
@@ -109,7 +110,7 @@ export function wireRemoteSettings(copyText: (value: string, message: string) =>
     try {
       render(await api.setRemote({ enabled: enabled.checked, lan: lan.checked, port: port.valueAsNumber, rotate: rotateSecret }));
       loaded = true;
-      if (rotateSecret) state.textContent = "密钥已换新，原密钥已失效";
+      if (rotateSecret) state.textContent = tr("密钥已换新，原密钥已失效");
     } catch (error) {
       showError(error);
     } finally {
@@ -128,10 +129,10 @@ export function wireRemoteSettings(copyText: (value: string, message: string) =>
   pair.addEventListener("click", () => void changePhonePair(false));
   revoke.addEventListener("click", () => void changePhonePair(true));
   document.getElementById("phone-copy")!.addEventListener("click", () => {
-    if (phoneURL) void copyText(phoneURL, "已复制手机配对链接");
+    if (phoneURL) void copyText(phoneURL, tr("已复制手机配对链接"));
   });
-  credentials.querySelector("#remote-copy-url")!.addEventListener("click", () => void copyText(endpoint.value, "已复制 RPC 地址"));
-  credentials.querySelector("#remote-copy-secret")!.addEventListener("click", () => void copyText(secret.value, "已复制 RPC 密钥"));
+  credentials.querySelector("#remote-copy-url")!.addEventListener("click", () => void copyText(endpoint.value, tr("已复制 RPC 地址")));
+  credentials.querySelector("#remote-copy-secret")!.addEventListener("click", () => void copyText(secret.value, tr("已复制 RPC 密钥")));
 
   return async () => {
     revealSecret(false);

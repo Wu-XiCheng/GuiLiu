@@ -26,6 +26,9 @@ const (
 type Plan struct {
 	Later   bool       `json:"later,omitempty"`
 	StartAt *time.Time `json:"startAt,omitempty"`
+	Mirrors []string   `json:"mirrors,omitempty"`
+	SHA256  string     `json:"sha256,omitempty"`
+	QueueID string     `json:"queueId,omitempty"`
 }
 
 type TorrentOptions struct {
@@ -55,6 +58,8 @@ type TorrentDiagnostics struct {
 // of a plain URL, and its transfer is driven by the bittorrent client.
 const (
 	KindHTTP    = "http"
+	KindFTP     = "ftp"
+	KindSite    = "site"
 	KindTorrent = "torrent"
 	KindMedia   = "media"
 	KindZIP     = "zip"
@@ -87,40 +92,45 @@ func (s Segment) Size() int64 {
 // JobView is what the HTTP API and the UI see. It is a plain snapshot and
 // never carries runtime pointers, so it is safe to marshal concurrently.
 type JobView struct {
-	ID            string              `json:"id"`
-	URL           string              `json:"url"`
-	FinalURL      string              `json:"finalUrl"`
-	SourceURL     string              `json:"sourceUrl,omitempty"`
-	Checksum      string              `json:"checksum,omitempty"`
-	Fingerprint   string              `json:"fingerprint,omitempty"`
-	Diagnosis     string              `json:"diagnosis,omitempty"`
-	ArchiveEntry  string              `json:"archiveEntry,omitempty"`
-	FileName      string              `json:"fileName"`
-	Path          string              `json:"path"`
-	Dir           string              `json:"dir"`
-	TotalSize     int64               `json:"totalSize"`
-	Downloaded    int64               `json:"downloaded"`
-	Speed         int64               `json:"speed"`
-	Connections   int                 `json:"connections"`
-	Priority      string              `json:"priority"`
-	QueueSeq      int64               `json:"queueSeq"`
-	Kind          string              `json:"kind"`
-	Category      string              `json:"category"`
-	InfoHash      string              `json:"infoHash,omitempty"`
-	Magnet        string              `json:"magnet,omitempty"`
-	Trackers      []string            `json:"trackers,omitempty"`
-	PublicMagnet  bool                `json:"publicMagnet,omitempty"`
-	BT            *TorrentDiagnostics `json:"bt,omitempty"`
-	Peers         int                 `json:"peers"`
-	SupportsRange bool                `json:"supportsRange"`
-	Status        Status              `json:"status"`
-	Error         string              `json:"error,omitempty"`
-	ContentType   string              `json:"contentType,omitempty"`
-	Segments      []Segment           `json:"segments"`
-	CreatedAt     time.Time           `json:"createdAt"`
-	UpdatedAt     time.Time           `json:"updatedAt"`
-	CompletedAt   *time.Time          `json:"completedAt,omitempty"`
-	StartAt       *time.Time          `json:"startAt,omitempty"`
+	ID             string              `json:"id"`
+	URL            string              `json:"url"`
+	Mirrors        []string            `json:"mirrors,omitempty"`
+	ExpectedSHA256 string              `json:"expectedSha256,omitempty"`
+	FinalURL       string              `json:"finalUrl"`
+	SourceURL      string              `json:"sourceUrl,omitempty"`
+	Checksum       string              `json:"checksum,omitempty"`
+	Fingerprint    string              `json:"fingerprint,omitempty"`
+	Diagnosis      string              `json:"diagnosis,omitempty"`
+	Site           *SiteProgress       `json:"site,omitempty"`
+	ArchiveEntry   string              `json:"archiveEntry,omitempty"`
+	FileName       string              `json:"fileName"`
+	Path           string              `json:"path"`
+	Dir            string              `json:"dir"`
+	TotalSize      int64               `json:"totalSize"`
+	Downloaded     int64               `json:"downloaded"`
+	Speed          int64               `json:"speed"`
+	Connections    int                 `json:"connections"`
+	Priority       string              `json:"priority"`
+	QueueID        string              `json:"queueId"`
+	QueueSeq       int64               `json:"queueSeq"`
+	Kind           string              `json:"kind"`
+	Category       string              `json:"category"`
+	InfoHash       string              `json:"infoHash,omitempty"`
+	Magnet         string              `json:"magnet,omitempty"`
+	Trackers       []string            `json:"trackers,omitempty"`
+	PublicMagnet   bool                `json:"publicMagnet,omitempty"`
+	Seed           *SeedView           `json:"seed,omitempty"`
+	BT             *TorrentDiagnostics `json:"bt,omitempty"`
+	Peers          int                 `json:"peers"`
+	SupportsRange  bool                `json:"supportsRange"`
+	Status         Status              `json:"status"`
+	Error          string              `json:"error,omitempty"`
+	ContentType    string              `json:"contentType,omitempty"`
+	Segments       []Segment           `json:"segments"`
+	CreatedAt      time.Time           `json:"createdAt"`
+	UpdatedAt      time.Time           `json:"updatedAt"`
+	CompletedAt    *time.Time          `json:"completedAt,omitempty"`
+	StartAt        *time.Time          `json:"startAt,omitempty"`
 }
 
 // Progress returns a 0..1 ratio, or 0 when the total size is unknown.
@@ -142,6 +152,7 @@ func (v JobView) Progress() float64 {
 type persistedJob struct {
 	ID                   string        `json:"id"`
 	URL                  string        `json:"url"`
+	Mirrors              []string      `json:"mirrors,omitempty"`
 	FinalURL             string        `json:"finalUrl"`
 	SourceURL            string        `json:"sourceUrl,omitempty"`
 	StrictResume         bool          `json:"strictResume,omitempty"`
@@ -151,6 +162,8 @@ type persistedJob struct {
 	Fingerprint          string        `json:"fingerprint,omitempty"`
 	ExpectedSHA256       string        `json:"expectedSha256,omitempty"`
 	Issue                string        `json:"issue,omitempty"`
+	Site                 *SiteOptions  `json:"siteOptions,omitempty"`
+	SiteProgress         SiteProgress  `json:"siteProgress,omitzero"`
 	ZIPSelection         *zipSelection `json:"zipSelection,omitempty"`
 	FileName             string        `json:"fileName"`
 	Path                 string        `json:"path"`
@@ -162,6 +175,7 @@ type persistedJob struct {
 	ContentType          string        `json:"contentType,omitempty"`
 	Connections          int           `json:"connections"`
 	Priority             string        `json:"priority,omitempty"`
+	QueueID              string        `json:"queueId,omitempty"`
 	QueueSeq             int64         `json:"queueSeq,omitempty"`
 	Kind                 string        `json:"kind,omitempty"`
 	InfoHash             string        `json:"infoHash,omitempty"`
@@ -173,6 +187,7 @@ type persistedJob struct {
 	TorrentFileList      []TorrentFile `json:"torrentFileList,omitempty"`
 	SelectTorrentFiles   bool          `json:"selectTorrentFiles,omitempty"`
 	AwaitingTorrentFiles bool          `json:"awaitingTorrentFiles,omitempty"`
+	Seed                 SeedView      `json:"seed,omitzero"`
 	TorrentDone          int64         `json:"torrentDone,omitempty"`
 	DirAuto              bool          `json:"dirAuto,omitempty"`
 	DirSorted            bool          `json:"dirSorted,omitempty"`

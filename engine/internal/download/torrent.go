@@ -63,7 +63,6 @@ func (j *Job) openTorrent() (*torrent.Torrent, error) {
 // executeTorrent waits for metadata, then polls the client until the payload is
 // complete. Anacrolix owns the retry logic, so there is no attempt loop here.
 func (j *Job) executeTorrent() {
-	defer j.closeDone()
 
 	t, err := j.openTorrent()
 	if err != nil {
@@ -369,7 +368,7 @@ func (j *Job) finishTorrent(total int64) {
 	path := j.path
 	j.mu.Unlock()
 
-	j.removeState()
+	j.saveState()
 	j.mgr.notify()
 	if j.mgr.settings.Get().AutoOpenFolder {
 		revealFile(path)

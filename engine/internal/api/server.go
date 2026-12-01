@@ -46,6 +46,7 @@ type Server struct {
 	remoteErr     string
 	phone         phoneState
 	releases      *releaseMonitor
+	updates       updateState
 	releaseCancel context.CancelFunc
 }
 
@@ -248,6 +249,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/phone/pair", s.forgetPhones)
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
+	mux.HandleFunc("GET /api/site-logins", s.siteLogins)
+	mux.HandleFunc("PUT /api/site-logins", s.siteLogins)
+	mux.HandleFunc("DELETE /api/site-logins", s.siteLogins)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 	mux.HandleFunc("GET /api/trackers/{source}", s.loadTrackers)
 	mux.HandleFunc("GET /api/bt/network", s.btNetwork)
@@ -256,14 +260,20 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/remote", s.getRemote)
 	mux.HandleFunc("PUT /api/remote", s.putRemote)
 	mux.HandleFunc("POST /api/queue/{action}", s.queueAction)
+	mux.HandleFunc("POST /api/download-queues", s.saveDownloadQueue)
+	mux.HandleFunc("PUT /api/download-queues/{id}", s.saveDownloadQueue)
+	mux.HandleFunc("PUT /api/download-queues/{id}/pause", s.setDownloadQueuePaused)
+	mux.HandleFunc("DELETE /api/download-queues/{id}", s.deleteDownloadQueue)
 	mux.HandleFunc("GET /api/jobs", s.listJobs)
 	mux.HandleFunc("POST /api/jobs", s.createJob)
 	mux.HandleFunc("GET /api/jobs/{id}", s.getJob)
 	mux.HandleFunc("DELETE /api/jobs/{id}", s.removeJob)
 	mux.HandleFunc("POST /api/jobs/{id}/{action}", s.jobAction)
 	mux.HandleFunc("PUT /api/jobs/{id}/priority", s.setPriority)
+	mux.HandleFunc("PUT /api/jobs/{id}/queue", s.moveJobToQueue)
 	mux.HandleFunc("PUT /api/jobs/{id}/url", s.replaceJobURL)
 	mux.HandleFunc("PUT /api/jobs/{id}/trackers", s.setTrackers)
+	mux.HandleFunc("PUT /api/jobs/{id}/seeding", s.setTorrentSeeding)
 	mux.HandleFunc("GET /api/jobs/{id}/torrent-files", s.torrentFiles)
 	mux.HandleFunc("PUT /api/jobs/{id}/torrent-files", s.selectTorrentFiles)
 	mux.HandleFunc("PUT /api/jobs/order", s.setOrder)
@@ -275,6 +285,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/jobs/{id}/fingerprint", s.indexJobFile)
 	mux.HandleFunc("PUT /api/jobs/{id}/location", s.relinkJobFile)
 	mux.HandleFunc("GET /api/releases", s.listReleases)
+	mux.HandleFunc("GET /api/updates", s.checkUpdate)
+	mux.HandleFunc("POST /api/updates/download", s.downloadUpdate)
 	mux.HandleFunc("PUT /api/releases", s.putRelease)
 	mux.HandleFunc("POST /api/releases/refresh", s.refreshReleases)
 	mux.HandleFunc("DELETE /api/releases/{owner}/{repo}", s.deleteRelease)
@@ -370,6 +382,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.settings.Update(func(cur *config.Settings) {
 		in.QueuePaused = cur.QueuePaused
+		in.DownloadQueues = cur.DownloadQueues
 		in.Remote = cur.Remote
 		if in.BTNetwork == nil {
 			in.BTNetwork = cur.BTNetwork
@@ -442,12 +455,13 @@ func (s *Server) replaceJobURL(w http.ResponseWriter, r *http.Request) {
 
 type createJobReq struct {
 	download.Plan
-	URL         string `json:"url"`
-	SourceURL   string `json:"sourceUrl,omitempty"`
-	Dir         string `json:"dir"`
-	FileName    string `json:"fileName"`
-	Connections int    `json:"connections"`
-	Priority    string `json:"priority"`
+	Site        download.SiteOptions `json:"site"`
+	URL         string               `json:"url"`
+	SourceURL   string               `json:"sourceUrl,omitempty"`
+	Dir         string               `json:"dir"`
+	FileName    string               `json:"fileName"`
+	Connections int                  `json:"connections"`
+	Priority    string               `json:"priority"`
 	// Kind is "http" (default) or "torrent". Torrent jobs carry either a magnet
 	// link in URL/Magnet or a base64 .torrent in SeedFile.
 	Kind     string `json:"kind"`
@@ -473,7 +487,20 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "稍后下载和定时开始只能选一项")
 		return
 	}
+	if in.QueueID != "" && !s.settings.Get().HasQueue(in.QueueID) {
+		writeErr(w, http.StatusBadRequest, download.ErrQueueNotFound.Error())
+		return
+	}
 
+	if in.Kind == download.KindSite {
+		view, err := s.mgr.CreateSite(in.URL, in.Dir, in.Priority, in.Plan, in.Site)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, view)
+		return
+	}
 	if in.Kind == "torrent" || strings.HasPrefix(strings.TrimSpace(in.URL), "magnet:?") || in.SeedFile != "" {
 		var seed []byte
 		if in.SeedFile != "" {

@@ -128,9 +128,11 @@
                   <input id="link-file" type="file" accept=".txt,.urls,text/plain" hidden />
                 </div>
                 <div class="queue-tools">
+                  <select id="job-queue" aria-label="下载队列"><option value="">全部队列</option></select>
                   <span class="field-note" id="queue-state" role="status"></span>
                   <div class="link-tools">
-                    <button class="ghost-btn" id="queue-toggle" type="button" disabled>暂停队列</button>
+                    <button class="ghost-btn" id="queue-toggle" type="button" disabled>暂停全部派发</button>
+                    <button class="ghost-btn" id="manage-queues" type="button">管理队列</button>
                     <button class="ghost-btn" id="pause-all" type="button">暂停全部任务</button>
                   </div>
                 </div>
@@ -193,10 +195,27 @@
 
           <section class="page tools-page" id="page-tools" hidden>
             <nav class="tools-tabs" aria-label="下载工具">
+              <button class="chip" type="button" data-tool="site" aria-pressed="false">离线镜像</button>
               <button class="chip is-active" type="button" data-tool="zip" aria-pressed="true">压缩包预览</button>
               <button class="chip" type="button" data-tool="releases" aria-pressed="false">版本订阅</button>
               <button class="chip" type="button" data-tool="collections" aria-pressed="false">下载清单</button>
             </nav>
+
+            <section class="panel tools-panel" id="tool-site" hidden>
+              <header class="panel-head"><h2>采集站点并保存离线镜像</h2></header>
+              <form class="tools-body field" id="site-capture">
+                <label class="field"><span class="field-label">站点入口</span><input id="site-url" type="url" placeholder="https://example.com/" required /></label>
+                <div class="setting-grid two-fields">
+                  <label class="field"><span class="field-label">最大链接深度</span><input id="site-depth" type="number" min="0" max="12" value="3" required /></label>
+                  <label class="field"><span class="field-label">最多文件</span><input id="site-files" type="number" min="1" max="1000" value="300" required /></label>
+                </div>
+                <label class="field"><span class="field-label">下载队列</span><select id="site-queue"><option value="default">默认队列</option></select></label>
+                <label class="field"><span class="field-label">保存到</span><span class="field-row"><input id="site-dir" type="text" /><button class="ghost-btn" type="button" id="site-pick-dir">选择</button></span></label>
+                <p class="field-note">沿同源链接保存静态页面和资源，遵守 robots.txt。完成后从任务打开 index.html。</p>
+                <div><button class="primary-btn" id="capture-site" type="submit">开始采集</button></div>
+                <p class="field-note" id="site-capture-status" role="status"></p>
+              </form>
+            </section>
 
             <section class="panel tools-panel" id="tool-zip">
               <header class="panel-head"><h2>从远程 ZIP 选择文件</h2></header>
@@ -261,6 +280,7 @@
                 <button class="settings-tab" id="settings-tab-trackers" type="button" role="tab" aria-selected="false" aria-controls="settings-trackers" data-settings="trackers" tabindex="-1">BT Tracker</button>
                 <button class="settings-tab" id="settings-tab-remote" type="button" role="tab" aria-selected="false" aria-controls="settings-remote" data-settings="remote" tabindex="-1">远程下载</button>
                 <button class="settings-tab" id="settings-tab-behavior" type="button" role="tab" aria-selected="false" aria-controls="settings-behavior" data-settings="behavior" tabindex="-1">队列与行为</button>
+                <button class="settings-tab" id="settings-tab-logins" type="button" role="tab" aria-selected="false" aria-controls="settings-logins" data-settings="logins" tabindex="-1">站点登录</button>
                 <button class="settings-tab" id="settings-tab-about" type="button" role="tab" aria-selected="false" aria-controls="settings-about" data-settings="about" tabindex="-1">关于归流</button>
               </div>
 
@@ -475,13 +495,32 @@
 
                   <section class="settings-panel" id="settings-behavior" role="tabpanel" aria-labelledby="settings-tab-behavior" hidden>
                     <h2>队列与行为</h2>
+                    <section class="setting-card" id="download-queue-settings">
+                      <h3>下载队列</h3>
+                      <form class="field" id="queue-editor">
+                        <label class="field"><span class="field-label">编辑队列</span><select id="edit-queue" disabled></select></label>
+                        <div class="setting-grid two-fields">
+                          <label class="field"><span class="field-label">队列名称</span><input id="queue-name" required maxlength="80" /></label>
+                          <label class="field"><span class="field-label">并发任务数（0 使用全局上限）</span><input id="queue-limit" type="number" required min="0" max="8" /></label>
+                          <label class="field"><span class="field-label">队列开始派发</span><input id="policy-start" type="time" /></label>
+                          <label class="field"><span class="field-label">队列停止派发</span><input id="policy-end" type="time" /></label>
+                        </div>
+                        <label class="setting-switch"><span>暂停此队列派发</span><input id="queue-paused" type="checkbox" role="switch" /></label>
+                        <div class="link-tools">
+                          <button class="primary-btn" id="save-queue" type="submit" disabled>保存队列</button>
+                          <button class="ghost-btn danger" id="delete-queue" type="button" hidden>删除队列</button>
+                          <button class="ghost-btn" id="cancel-delete-queue" type="button" hidden>取消删除</button>
+                        </div>
+                        <p class="field-note" id="queue-editor-status" role="status"></p>
+                      </form>
+                    </section>
                     <section class="setting-card">
-                      <h3>每日派发时段</h3>
+                      <h3>全局每日派发时段</h3>
                       <div class="setting-grid two-fields">
                         <label class="field"><span class="field-label">开始派发</span><input id="queue-start" type="time" /></label>
                         <label class="field"><span class="field-label">停止派发</span><input id="queue-end" type="time" /></label>
                       </div>
-                      <p class="field-note">按本机时间，可跨午夜。都留空表示不限时段。时段结束后，进行中的下载会继续。</p>
+                      <p class="field-note">全局与各队列的时段须同时满足。按本机时间，可跨午夜。都留空表示不限时段。时段结束后，进行中的任务会继续。</p>
                     </section>
                     <section class="setting-card">
                       <h3>任务结束后</h3>
@@ -491,11 +530,33 @@
                       </label>
                       <p class="field-note">关机或睡眠前有 60 秒可取消。</p>
                       <label class="setting-switch"><span>完成或出错时播放系统提示音</span><input id="set-event-sounds" type="checkbox" role="switch" /></label>
+                      <label class="setting-switch"><span>下载完成时发送 Windows 通知</span><input id="notify-complete" type="checkbox" role="switch" /></label>
+                      <label class="setting-switch"><span>下载出错时发送 Windows 通知</span><input id="notify-error" type="checkbox" role="switch" /></label>
+                      <button class="ghost-btn" id="test-notification" type="button">发送测试通知</button>
                     </section>
                     <section class="setting-card">
                       <h3>Windows 托盘</h3>
                       <label class="setting-switch"><span>登录 Windows 后启动到托盘</span><input id="set-autostart" type="checkbox" role="switch" disabled /></label>
                       <p class="field-note">关闭窗口会继续下载。右键托盘图标可退出。</p>
+                    </section>
+                  </section>
+
+                  <section class="settings-panel" id="settings-logins" role="tabpanel" aria-labelledby="settings-tab-logins" hidden>
+                    <h2>站点登录</h2>
+                    <section class="setting-card">
+                      <form class="field" id="site-login-form">
+                        <label class="field"><span class="field-label">站点来源</span><input id="login-origin" type="url" required placeholder="https://example.com" autocomplete="off" /></label>
+                        <label class="field"><span class="field-label">登录方式</span><select id="login-mode"><option value="password">用户名与密码</option><option value="cookie">会话 Cookie</option></select></label>
+                        <label class="field" id="login-user-row"><span class="field-label">用户名</span><input id="login-user" type="text" autocomplete="off" maxlength="256" /></label>
+                        <label class="field"><span class="field-label" id="login-secret-label">密码</span><input id="login-secret" type="password" autocomplete="new-password" maxlength="8192" required /></label>
+                        <p class="field-note">凭据仅用于此 HTTPS 或 FTPS 来源。Windows 会用当前用户的身份加密保存。</p>
+                        <div><button class="primary-btn" id="save-login" type="submit">保存登录信息</button></div>
+                        <p class="field-note" id="site-login-status" role="status"></p>
+                      </form>
+                    </section>
+                    <section class="setting-card">
+                      <h3>已保存的站点</h3>
+                      <ul class="tool-list" id="login-list"></ul>
                     </section>
                   </section>
 
@@ -506,6 +567,17 @@
                         <dt>桌面版本</dt><dd id="about-version">—</dd>
                         <dt>下载引擎</dt><dd id="stat-engine">—</dd>
                       </dl>
+                      <label class="field"><span class="field-label">界面语言</span><select id="app-language"><option value="zh-CN">简体中文</option><option value="en">English</option></select></label>
+                    </section>
+                    <section class="setting-card">
+                      <h3>软件更新</h3>
+                      <label class="setting-switch"><span>启动时检查更新</span><input type="checkbox" id="check-updates-on-start" role="switch" /></label>
+                      <div class="link-tools">
+                        <button class="primary-btn" id="check-updates" type="button">检查更新</button>
+                        <button class="ghost-btn" id="download-update" type="button" hidden>下载安装包</button>
+                        <button class="ghost-btn" id="open-releases" type="button">打开发行版</button>
+                      </div>
+                      <p class="field-note" id="update-status" role="status"></p>
                     </section>
                   </section>
                 </div>
@@ -554,7 +626,7 @@
                     rows="2"
                     spellcheck="false"
                     autocomplete="off"
-                    placeholder="粘贴下载链接或 magnet 磁力链接，可一次粘多行"
+                    placeholder="粘贴 HTTP(S)、FTP、FTPS 或磁力链接，可一次粘多行"
                   ></textarea>
                 </div>
                 <div class="torrent-row">
@@ -587,6 +659,12 @@
                 </div>
               </div>
             </label>
+            <details class="mirror-options" id="new-mirror-options">
+              <summary>镜像与 SHA-256</summary>
+              <label class="field"><span class="field-label">备用镜像，每行一个 HTTP(S) 链接</span><textarea id="new-mirrors" rows="2" spellcheck="false"></textarea></label>
+              <label class="field"><span class="field-label">文件 SHA-256</span><input id="new-sha256" type="text" spellcheck="false" maxlength="64" /></label>
+              <p class="field-note">使用镜像时须填写文件的 SHA-256。</p>
+            </details>
             <label class="form-row" id="new-trackers-row" for="new-trackers" hidden>
               <span class="form-label">补充 Tracker</span>
               <span class="form-control"><textarea id="new-trackers" rows="2" spellcheck="false" placeholder="每行一个地址，可留空"></textarea></span>
@@ -620,6 +698,10 @@
                 </select>
               </div>
             </label>
+            <label class="form-row" for="new-queue">
+              <span class="form-label">下载队列</span>
+              <div class="form-control"><select id="new-queue"><option value="default">默认队列</option></select></div>
+            </label>
             <label class="form-row" for="new-start-at">
               <span class="form-label">定时开始</span>
               <div class="form-control"><input id="new-start-at" type="datetime-local" /></div>
@@ -649,6 +731,18 @@
             <span class="job-status" id="detail-status"><span class="job-status-text">—</span></span>
           </div>
           <dl class="detail-grid" id="detail-grid"></dl>
+          <form class="field" id="move-job-queue" hidden>
+            <label class="field-label" for="job-target-queue">移动到队列</label>
+            <div class="field-row">
+              <select id="job-target-queue"></select>
+              <button class="ghost-btn" id="move-job-queue-submit" type="submit">移动</button>
+            </div>
+          </form>
+          <div class="workbench-recovery" id="seed-controls" hidden>
+            <h3>BT 做种</h3>
+            <p class="field-note" id="seed-status" role="status"></p>
+            <button class="ghost-btn" id="toggle-seeding" type="button">开始做种</button>
+          </div>
           <div class="workbench-recovery" id="file-recovery" hidden>
             <h3>找回文件</h3>
             <div class="tool-row">

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { DownloadPreset } from "./types";
 
 export function wirePresets() {
@@ -11,9 +12,9 @@ export function wirePresets() {
       const row = document.createElement("div");
       row.className = "preset-item";
       const fields = [
-        ["host", "站点", "github.com"],
-        ["suffix", "后缀", "zip"],
-        ["folder", "子目录", "软件"],
+        ["host", tr("站点"), "github.com"],
+        ["suffix", tr("后缀"), "zip"],
+        ["folder", tr("子目录"), tr("软件")],
       ] as const;
       for (const [key, label, example] of fields) {
         const field = document.createElement("label");
@@ -39,21 +40,21 @@ export function wirePresets() {
       checksum.type = "checkbox";
       checksum.checked = rule.sha256;
       checksum.addEventListener("change", () => { rule.sha256 = checksum.checked; });
-      label.append(checksum, " SHA-256 校验");
+      label.append(checksum, tr(" SHA-256 校验"));
       rowActions.append(label);
       function action(title: string, disabled: boolean, run: () => void): void {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "ghost-btn";
         button.textContent = title;
-        button.setAttribute("aria-label", `第 ${index + 1} 条规则：${title}`);
+        button.setAttribute("aria-label", tr("第 {0} 条规则：{1}", index + 1, title));
         button.disabled = disabled;
         button.addEventListener("click", () => { run(); render(); });
         rowActions.append(button);
       }
-      action("上移", index === 0, () => { rules.splice(index, 1); rules.splice(index - 1, 0, rule); });
-      action("下移", index === rules.length - 1, () => { rules.splice(index, 1); rules.splice(index + 1, 0, rule); });
-      action("移除", false, () => { rules.splice(index, 1); });
+      action(tr("上移"), index === 0, () => { rules.splice(index, 1); rules.splice(index - 1, 0, rule); });
+      action(tr("下移"), index === rules.length - 1, () => { rules.splice(index, 1); rules.splice(index + 1, 0, rule); });
+      action(tr("移除"), false, () => { rules.splice(index, 1); });
       row.append(rowActions);
       return row;
     }));

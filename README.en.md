@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-GuiLiu is a Windows download manager with parallel HTTP downloads, BitTorrent, browser integration, and LAN handoff from your phone. It uses a Tauri 2 shell, a Vite and TypeScript frontend, and a Go download engine. The application interface uses Simplified Chinese.
+GuiLiu is a Windows download manager with parallel HTTP downloads, BitTorrent, browser integration, and LAN handoff from your phone. It uses a Tauri 2 shell, a Vite and TypeScript frontend, and a Go download engine. The desktop interface is available in Simplified Chinese and English.
 
 [![Latest release](https://img.shields.io/github/v/release/Wu-XiCheng/GuiLiu)](https://github.com/Wu-XiCheng/GuiLiu/releases/latest)
 ![Engine](https://img.shields.io/badge/engine-Go%201.26-00add8)
@@ -23,11 +23,13 @@ Open the [latest release](https://github.com/Wu-XiCheng/GuiLiu/releases/latest) 
 
 - **Parallel downloads and resume.** Split HTTP downloads into ranges, track each segment, and resume after a restart. Replace expired links and reuse downloaded bytes after the engine verifies that both links serve the same file.
 - **Download inbox and browser integration.** Collect supported links from the clipboard, deduplicate them, and add them in batches. The extension can hand off supported browser downloads or offer controls next to web media and files.
-- **Queues and scheduling.** Pause or resume tasks in bulk, assign priorities, reorder the queue by dragging, and schedule individual tasks or a daily dispatch window. Set global and per-site limits for speed or connections.
+- **Queues and scheduling.** Organize tasks into queues with their own concurrency limits, daily dispatch windows, and pause controls. Filter by queue, move tasks from their details, and drag rows to change dispatch order. Schedule individual tasks and set global and per-site transfer limits.
 - **Desktop controls.** GuiLiu keeps running in the system tray when the window closes. It can start there at sign-in and play a sound when a task succeeds or fails. Optional actions after the queue finishes include sleep and shutdown, with a 60-second cancellation window.
 - **BitTorrent.** Add magnet links or `.torrent` files, select individual files, import additional trackers, and inspect peer and DHT status.
 - **Media downloads.** Download HLS and DASH streams and resolve supported video pages. GuiLiu can merge audio and video into the finished file.
 - **Download organization.** Filter tasks by category or status, search by keyword, sort files into category folders, and import or export links. Link templates such as `part[01:10].zip` expand into numbered URLs.
+- **FTP and mirrored downloads.** Download files over anonymous FTP or explicit FTPS. Use multiple HTTP(S) sources and verify the finished file against its SHA-256.
+- **Desktop notifications.** Separately enable completion and failure notifications. Click a notification while GuiLiu is running to open the download.
 - **Remote downloads.** Use aria2-compatible JSON-RPC or pair a phone by scanning a QR code. Android users can send links through the system share menu with the companion app.
 
 ## Architecture
@@ -130,15 +132,30 @@ Preset SHA-256 verification looks for `.sha256`, `.sha256sum`, or `SHA256SUMS` n
 
 ## Download tools
 
+- **Offline site mirror.** Capture same-origin static pages and supported assets under a link depth and file limit. GuiLiu follows robots.txt and rewrites saved links. Open index.html from the completed download.
 - **Remote ZIP preview.** Open a ZIP URL whose server supports HTTP Range and select individual unencrypted files. GuiLiu reads the archive directory, extracts the selected entries into the chosen folder, and checks their size and CRC32.
 - **GitHub release subscriptions.** Watch public repositories and filter assets by platform. GuiLiu checks stable releases every 30 minutes while it is running. Select an asset to queue it for download. GuiLiu verifies its SHA-256 when one is available.
 - **Download collections.** Export selected HTTP tasks to a reusable JSON file with filenames, relative folders, URLs, and any recorded SHA-256 values. Import the file on another computer and choose a new download root.
 - **File recovery.** Search a folder by file size and SHA-256 to reconnect a completed task to a moved or renamed file. For older tasks, record the fingerprint while the original file is still available.
 - **Task diagnostics.** See queue waits, HTTP errors, timeouts, disk write waits, and BT peer status in the task list and details. The task details also show endpoints, destination, size, connections, timing, and progress by segment.
 
+## Download queues
+
+GuiLiu 0.8.0 adds independent download queues. Open **Downloads → Manage queues** to add or edit one. All queues share the global concurrency limit and dispatch window. A queue that is paused or outside its own window stops starting new tasks while current transfers continue. Existing tasks and remote submissions use the default queue. Deleting a queue transfers its tasks to the default queue.
+
+## Transfers, sign-ins and updates
+
+For a single HTTP(S) download, expand **Mirrors and SHA-256** and enter the expected digest and up to seven additional URLs. GuiLiu distributes ranges across compatible sources, tries other sources when a range fails, and verifies the final file. FTP resumes when the server supports SIZE, MDTM and REST and the recorded file identity still matches.
+
+In **Settings → Site sign-ins**, save HTTPS Basic credentials, an HTTPS session cookie, or credentials for explicit FTPS. Credentials are encrypted for your Windows account and sent only to the exact HTTPS or FTPS origin you entered.
+
+For a completed BitTorrent download, start or stop seeding from its details. GuiLiu verifies available pieces locally before uploading, saves your choice across restarts, and limits aggregate upload to 256 KiB/s.
+
+In **Settings → About GuiLiu**, choose the desktop language and check [official GuiLiu releases](https://github.com/Wu-XiCheng/GuiLiu/releases/latest). You can enable startup checks and queue the Windows x64 installer for a newer release. GuiLiu uses GitHub's SHA-256 digest when one is published. Run the downloaded installer to apply an update.
+
 ## Develop
 
-Use Node.js 20 or newer, Rust 1.77 or newer with the MSVC toolchain, and Go 1.26 or newer.
+Use Node.js 20 or newer, Rust 1.90 or newer with the MSVC toolchain, and Go 1.26 or newer.
 
 ```powershell
 npm ci

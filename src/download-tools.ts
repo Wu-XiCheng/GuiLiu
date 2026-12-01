@@ -1,3 +1,4 @@
+import { language, tr } from "./i18n";
 import { api } from "./api";
 import type { CollectionItem, JobView, ReleasePlatform, ReleaseSubscription, ZIPPreview } from "./types";
 import { formatBytes } from "./ui";
@@ -41,7 +42,7 @@ function wireZIP(defaultDir: () => string, pickFolder: OpenFolder) {
   function renderSelection(): void {
     const bytes = (archive?.entries ?? []).reduce((sum, entry) => sum + (picked.has(entry.index) ? entry.size : 0), 0);
     submit.disabled = creating || picked.size === 0;
-    submit.textContent = picked.size ? `下载 ${picked.size} 个文件 · ${formatBytes(bytes)}` : "下载所选文件";
+    submit.textContent = picked.size ? tr("下载 {0} 个文件 · {1}", picked.size, formatBytes(bytes)) : tr("下载所选文件");
   }
 
   function renderEntries(): void {
@@ -58,7 +59,7 @@ function wireZIP(defaultDir: () => string, pickFolder: OpenFolder) {
       check.addEventListener("change", () => {
         if (check.checked && picked.size >= 50) {
           check.checked = false;
-          message(status, "一次最多提取 50 个文件。", true);
+          message(status, tr("一次最多提取 50 个文件。"), true);
         } else {
           if (check.checked) picked.add(entry.index);
           else picked.delete(entry.index);
@@ -69,7 +70,7 @@ function wireZIP(defaultDir: () => string, pickFolder: OpenFolder) {
       const name = document.createElement("strong");
       name.textContent = entry.name;
       const size = document.createElement("small");
-      size.textContent = `${formatBytes(entry.size)} · 压缩后 ${formatBytes(entry.compressed)}`;
+      size.textContent = tr("{0} · 压缩后 {1}", formatBytes(entry.size), formatBytes(entry.compressed));
       content.append(name, size);
       label.append(check, content);
       row.append(label);
@@ -77,7 +78,7 @@ function wireZIP(defaultDir: () => string, pickFolder: OpenFolder) {
     }
     if (entries.length === 0) {
       const empty = document.createElement("li");
-      empty.textContent = query ? "搜索不到匹配的文件。" : "这个 ZIP 中没有可提取的单文件。";
+      empty.textContent = query ? tr("搜索不到匹配的文件。") : tr("这个 ZIP 中没有可提取的单文件。");
       fragment.append(empty);
     }
     list.replaceChildren(fragment);
@@ -91,7 +92,7 @@ function wireZIP(defaultDir: () => string, pickFolder: OpenFolder) {
     const epoch = generation;
     const address = input.value.trim();
     read.disabled = true;
-    message(status, "正在分段读取 ZIP 目录…");
+    message(status, tr("正在分段读取 ZIP 目录…"));
     try {
       const response = await api.previewZIP(address);
       if (epoch !== generation) return;
@@ -100,7 +101,7 @@ function wireZIP(defaultDir: () => string, pickFolder: OpenFolder) {
       dir.value ||= defaultDir();
       results.hidden = false;
       renderEntries();
-      message(status, `${response.entries.length} 个可选文件 · ZIP 大小 ${formatBytes(response.size)}${response.skipped ? ` · 跳过 ${response.skipped} 个不支持的条目` : ""}`);
+      message(status, tr("{0} 个可选文件 · ZIP 大小 {1}{2}", response.entries.length, formatBytes(response.size), response.skipped ? tr(" · 跳过 {0} 个不支持的条目", response.skipped) : ""));
     } catch (error) {
       if (epoch === generation) message(status, errorText(error), true);
     } finally {
@@ -118,12 +119,12 @@ function wireZIP(defaultDir: () => string, pickFolder: OpenFolder) {
     creating = true;
     input.disabled = read.disabled = true;
     renderSelection();
-    message(status, "正在确认 ZIP 条目并加入下载队列…");
+    message(status, tr("正在确认 ZIP 条目并加入下载队列…"));
     try {
       const jobs = await api.extractZIP(loadedURL, dir.value.trim(), archive.stamp, [...picked]);
       picked.clear();
       renderEntries();
-      message(status, `已添加 ${jobs.length} 个 ZIP 文件到下载管理。`);
+      message(status, tr("已添加 {0} 个 ZIP 文件到下载管理。", jobs.length));
     } catch (error) {
       message(status, errorText(error), true);
     } finally {
@@ -173,7 +174,7 @@ function wireReleases(toast: (text: string) => void) {
     badge.textContent = String(unread.length);
     for (const item of unread) {
       const tag = item.latest!.tag_name;
-      if (loaded && tags.has(item.repo) && tags.get(item.repo) !== tag) toast(`${item.repo} 发布了 ${tag}`);
+      if (loaded && tags.has(item.repo) && tags.get(item.repo) !== tag) toast(tr("{0} 发布了 {1}", item.repo, tag));
     }
     tags.clear();
     for (const { repo: name, latest } of items) tags.set(name, latest?.tag_name ?? "");
@@ -187,8 +188,8 @@ function wireReleases(toast: (text: string) => void) {
       const controls = document.createElement("div");
       controls.className = "inbox-actions";
       controls.append(
-        action("修改平台", () => { repo.value = item.repo; platform.value = item.platform; platform.focus(); }),
-        action("取消订阅", () => void change(() => api.removeRelease(item.repo), "已取消订阅")),
+        action(tr("修改平台"), () => { repo.value = item.repo; platform.value = item.platform; platform.focus(); }),
+        action(tr("取消订阅"), () => void change(() => api.removeRelease(item.repo), tr("已取消订阅"))),
       );
       header.append(title, controls);
       row.append(header);
@@ -198,16 +199,16 @@ function wireReleases(toast: (text: string) => void) {
       if (latest) {
         summary.textContent = latest.name && latest.name !== latest.tag_name ? `${latest.tag_name} · ${latest.name}` : latest.tag_name;
         const date = new Date(latest.published_at);
-        if (!Number.isNaN(date.valueOf())) summary.textContent += ` · ${date.toLocaleDateString()}`;
+        if (!Number.isNaN(date.valueOf())) summary.textContent += ` · ${date.toLocaleDateString(language)}`;
         if (item.seen && item.seen !== latest.tag_name) {
           summary.className = "release-new";
-          summary.textContent += ` · 从 ${item.seen} 更新`;
-          controls.prepend(action("标为已读", () => void change(async () => {
+          summary.textContent += tr(" · 从 {0} 更新", item.seen);
+          controls.prepend(action(tr("标为已读"), () => void change(async () => {
             await api.markReleaseSeen(item.repo, latest.tag_name);
             return api.releases();
           })));
         }
-      } else summary.textContent = "等待第一次检查";
+      } else summary.textContent = tr("等待第一次检查");
       row.append(summary);
       if (item.error) {
         const error = document.createElement("p");
@@ -226,7 +227,7 @@ function wireReleases(toast: (text: string) => void) {
           if (notes.open) openNotes.add(item.repo);
           else openNotes.delete(item.repo);
         });
-        label.textContent = "查看发行说明";
+        label.textContent = tr("查看发行说明");
         body.textContent = latest.body;
         notes.append(label, body);
         row.append(notes);
@@ -234,7 +235,7 @@ function wireReleases(toast: (text: string) => void) {
       if (latest.assets.length === 0) {
         const empty = document.createElement("p");
         empty.className = "tool-note";
-        empty.textContent = "没有与所选平台匹配的附件。";
+        empty.textContent = tr("没有与所选平台匹配的附件。");
         row.append(empty);
       }
       for (const asset of latest.assets) {
@@ -242,11 +243,11 @@ function wireReleases(toast: (text: string) => void) {
         line.className = "release-file";
         const name = document.createElement("span");
         name.textContent = `${asset.name} · ${formatBytes(asset.size)}`;
-        const download = action("下载", () => {
+        const download = action(tr("下载"), () => {
           if (busy) return;
           download.disabled = true;
           void api.downloadRelease(item.repo, latest.tag_name, asset.id)
-            .then(() => message(status, `已添加 ${asset.name} 到下载队列。`))
+            .then(() => message(status, tr("已添加 {0} 到下载队列。", asset.name)))
             .catch((error: unknown) => message(status, errorText(error), true))
             .finally(() => { download.disabled = false; });
         }, true);
@@ -257,7 +258,7 @@ function wireReleases(toast: (text: string) => void) {
     }));
     if (!items.length) {
       const empty = document.createElement("li");
-      empty.textContent = "还没有订阅。";
+      empty.textContent = tr("还没有订阅。");
       list.append(empty);
     }
   }
@@ -266,7 +267,7 @@ function wireReleases(toast: (text: string) => void) {
     if (busy) return;
     busy = true;
     refresh.disabled = add.disabled = true;
-    message(status, "正在读取订阅…");
+    message(status, tr("正在读取订阅…"));
     try {
       render(await work());
       message(status, text);
@@ -289,9 +290,9 @@ function wireReleases(toast: (text: string) => void) {
   }
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    void change(() => api.putRelease(repo.value.trim(), platform.value as ReleasePlatform), "已保存订阅。");
+    void change(() => api.putRelease(repo.value.trim(), platform.value as ReleasePlatform), tr("已保存订阅。"));
   });
-  refresh.addEventListener("click", () => void change(api.refreshReleases, "已刷新订阅。"));
+  refresh.addEventListener("click", () => void change(api.refreshReleases, tr("已刷新订阅。")));
   return { poll, start: () => { void poll(); window.setInterval(() => void poll(), 45_000); } };
 }
 
@@ -321,12 +322,12 @@ function collectionFromJobs(rows: JobView[], base: string): CollectionItem[] {
 function readCollection(text: string): CollectionItem[] {
   const value = JSON.parse(text.replace(/^\uFEFF/, "")) as { format?: unknown; version?: unknown; items?: unknown };
   if (value?.format !== "guiliu-download-list" || value.version !== 1 || !Array.isArray(value.items) ||
-    !value.items.length || value.items.length > 100) throw new Error("请选择包含 1–100 个文件的归流下载清单。");
+    !value.items.length || value.items.length > 100) throw new Error(tr("请选择包含 1–100 个文件的归流下载清单。"));
   return value.items.map((item: unknown) => {
     const entry = item as Partial<CollectionItem> | null;
     if (!entry || typeof entry.url !== "string" || typeof entry.fileName !== "string" || typeof entry.folder !== "string" ||
       (entry.sha256 !== undefined && (typeof entry.sha256 !== "string" || !/^[a-f\d]{64}$/i.test(entry.sha256)))) {
-      throw new Error("下载清单的链接、文件名、目录或 SHA-256 字段无效。");
+      throw new Error(tr("下载清单的链接、文件名、目录或 SHA-256 字段无效。"));
     }
     return { url: entry.url, fileName: entry.fileName, folder: entry.folder, sha256: entry.sha256 };
   });
@@ -343,13 +344,13 @@ function wireCollections(rows: () => JobView[], defaultDir: () => string, pickFo
 
   function exportCollection(): void {
     const selected = collectionFromJobs(rows(), defaultDir());
-    if (!selected.length) return toast("请先选择可导出的 HTTP 下载任务。");
-    if (selected.length > 100) return toast("每份清单最多包含 100 个文件。请缩小所选范围。");
+    if (!selected.length) return toast(tr("请先选择可导出的 HTTP 下载任务。"));
+    if (selected.length > 100) return toast(tr("每份清单最多包含 100 个文件。请缩小所选范围。"));
     const body = JSON.stringify({ format: "guiliu-download-list", version: 1, items: selected }, null, 2);
     const url = URL.createObjectURL(new Blob([body + "\n"], { type: "application/json" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = "归流下载清单.json";
+    link.download = tr("归流下载清单.json");
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
@@ -365,7 +366,7 @@ function wireCollections(rows: () => JobView[], defaultDir: () => string, pickFo
     $("collection-result").hidden = true;
     items = [];
     try {
-      if (chosen.size > 1024 * 1024) throw new Error("下载清单需小于 1 MB。");
+      if (chosen.size > 1024 * 1024) throw new Error(tr("下载清单需小于 1 MB。"));
       items = readCollection(await chosen.text());
       list.replaceChildren(...items.map((item) => {
         const row = document.createElement("li");
@@ -378,7 +379,7 @@ function wireCollections(rows: () => JobView[], defaultDir: () => string, pickFo
         return row;
       }));
       dir.value ||= defaultDir();
-      message(status, `已读入 ${items.length} 个文件。确认保存目录后可下载。`);
+      message(status, tr("已读入 {0} 个文件。确认保存目录后可下载。", items.length));
       $("collection-result").hidden = false;
       submit.disabled = false;
     } catch (error) {
@@ -387,13 +388,13 @@ function wireCollections(rows: () => JobView[], defaultDir: () => string, pickFo
   });
   submit.addEventListener("click", async () => {
     if (!items.length || submit.disabled) return;
-    if (!dir.value.trim()) return message(status, "请先选择保存根目录。", true);
+    if (!dir.value.trim()) return message(status, tr("请先选择保存根目录。"), true);
     submit.disabled = browse.disabled = true;
     try {
       const added = await api.createCollection(dir.value.trim(), items);
       items = [];
       $("collection-result").hidden = true;
-      message(status, `已将 ${added.length} 个清单文件加入下载队列。`);
+      message(status, tr("已将 {0} 个清单文件加入下载队列。", added.length));
     } catch (error) {
       message(status, errorText(error), true);
     } finally {

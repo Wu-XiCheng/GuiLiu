@@ -1,4 +1,5 @@
-import type { BTNetworkStatus, CollectionItem, FileSearch, JobView, PowerState, Priority, ProbeResult, ReleasePlatform, ReleaseSubscription, RemoteSettings, Settings, TorrentFile, TrackerSource, ZIPPreview } from "./types";
+import { tr, trMessage } from "./i18n";
+import type { AppUpdate, SiteLogin, BTNetworkStatus, CollectionItem, DownloadQueue, FileSearch, JobView, PowerState, Priority, ProbeResult, ReleasePlatform, ReleaseSubscription, RemoteSettings, Settings, TorrentFile, TrackerSource, ZIPPreview } from "./types";
 
 export interface EngineInfo {
   port: number;
@@ -19,12 +20,12 @@ export function setEngine(info: EngineInfo): void {
 }
 
 export function engineBase(): string {
-  if (!engine) throw new Error("引擎尚未就绪");
+  if (!engine) throw new Error(tr("引擎尚未就绪"));
   return `http://127.0.0.1:${engine.port}`;
 }
 
 export function engineToken(): string {
-  if (!engine) throw new Error("引擎尚未就绪");
+  if (!engine) throw new Error(tr("引擎尚未就绪"));
   return engine.token;
 }
 
@@ -43,7 +44,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       /* non-JSON error bodies fall back to the status line */
     }
-    throw new Error(message);
+    throw new Error(trMessage(message));
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -89,7 +90,10 @@ export const api = {
   createJob: (payload: {
     url?: string;
     sourceUrl?: string;
-    kind?: "http" | "torrent" | "media";
+    kind?: "http" | "torrent" | "media" | "site";
+    site?: { depth: number; maxFiles: number };
+    mirrors?: string[];
+    sha256?: string;
     magnet?: string;
     seedFile?: string;
     seedName?: string;
@@ -99,6 +103,7 @@ export const api = {
     priority?: Priority;
     later?: boolean;
     startAt?: string;
+    queueId?: string;
     trackers?: string[];
     publicMagnet?: boolean;
     files?: number[];
@@ -119,8 +124,28 @@ export const api = {
     request<JobView[]>("/api/jobs/order", { method: "PUT", body: JSON.stringify({ ids }) }),
   cancelPower: () => request<PowerState>("/api/power/cancel", { method: "POST" }),
   setQueuePaused: (paused: boolean) => request<Settings>(`/api/queue/${paused ? "pause" : "start"}`, { method: "POST" }),
+  saveDownloadQueue: ({ id, ...queue }: DownloadQueue) =>
+    request<Settings>(id ? `/api/download-queues/${encodeURIComponent(id)}` : "/api/download-queues", {
+      method: id ? "PUT" : "POST", body: JSON.stringify(queue),
+    }),
+  deleteDownloadQueue: (id: string) =>
+    request<Settings>(`/api/download-queues/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  setDownloadQueuePaused: (id: string, paused: boolean) =>
+    request<Settings>(`/api/download-queues/${encodeURIComponent(id)}/pause`, { method: "PUT", body: JSON.stringify({ paused }) }),
+  moveToQueue: (id: string, queueId: string) =>
+    request<JobView>(`/api/jobs/${id}/queue`, { method: "PUT", body: JSON.stringify({ queueId }) }),
   pauseAll: () => request<void>("/api/queue/pause-all", { method: "POST" }),
   getSettings: () => request<Settings>("/api/settings"),
+  siteLogins: () => request<SiteLogin[]>("/api/site-logins"),
+  saveSiteLogin: (entry: SiteLogin & { secret: string }) =>
+    request<SiteLogin[]>("/api/site-logins", { method: "PUT", body: JSON.stringify(entry) }),
+  removeSiteLogin: (origin: string) =>
+    request<SiteLogin[]>(`/api/site-logins?origin=${encodeURIComponent(origin)}`, { method: "DELETE" }),
+  setSeeding: (id: string, enabled: boolean) =>
+    request<JobView>(`/api/jobs/${id}/seeding`, { method: "PUT", body: JSON.stringify({ enabled }) }),
+  checkUpdate: () => request<AppUpdate>("/api/updates"),
+  downloadUpdate: (tag: string) =>
+    request<JobView>("/api/updates/download", { method: "POST", body: JSON.stringify({ tag }) }),
   getTrackers: (source: TrackerSource) => request<string[]>(`/api/trackers/${source}`),
   setTrackers: (id: string, trackers: string[], publicMagnet: boolean) => request<JobView>(`/api/jobs/${id}/trackers`, { method: "PUT", body: JSON.stringify({ trackers, publicMagnet }) }),
   getBTNetwork: () => request<BTNetworkStatus>("/api/bt/network"),

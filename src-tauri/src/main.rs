@@ -12,6 +12,7 @@ use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
 
 const TRAY_ID: &str = "guiliu";
 
@@ -128,20 +129,87 @@ fn show_main_window(app: AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn install_tray(app: &AppHandle) -> tauri::Result<()> {
+#[tauri::command]
+fn notify_download(
+    app: AppHandle,
+    job_id: Option<String>,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    let mut notification = app
+        .notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .silent();
+    if let Some(id) = job_id {
+        notification = notification.extra("jobId", id);
+    }
+    notification.show().map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn open_official_releases() -> Result<(), String> {
+    const URL: &str = "https://github.com/Wu-XiCheng/GuiLiu/releases/latest";
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = Command::new("rundll32.exe");
+        command.args(["url.dll,FileProtocolHandler", URL]);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg(URL);
+        command
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(URL);
+        command
+    };
+    command.spawn().map(|_| ()).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn set_desktop_language(app: AppHandle, english: bool) -> Result<(), String> {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let menu = tray_menu(&app, english).map_err(|err| err.to_string())?;
+        tray.set_menu(Some(menu)).map_err(|err| err.to_string())?;
+        tray.set_tooltip(Some(if english {
+            "GuiLiu Downloader"
+        } else {
+            "归流下载器"
+        }))
+        .map_err(|err| err.to_string())?;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        window
+            .set_title(if english { "GuiLiu" } else { "归流" })
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+fn tray_menu(app: &AppHandle, english: bool) -> tauri::Result<Menu<tauri::Wry>> {
+    let label = |zh, en| if english { en } else { zh };
     let item = |id: &'static str, label| MenuItem::with_id(app, id, label, true, None::<&str>);
-    let open = item("show", "打开归流")?;
-    let new_task = item("new-task", "新建任务…")?;
-    let downloads = item("downloads", "下载管理")?;
-    let inbox = item("inbox", "下载收件箱")?;
-    let clipboard = item("clipboard-settings", "剪贴板监听设置…")?;
+    let open = item("show", label("打开归流", "Open GuiLiu"))?;
+    let new_task = item("new-task", label("新建任务…", "New download…"))?;
+    let downloads = item("downloads", label("下载管理", "Downloads"))?;
+    let inbox = item("inbox", label("下载收件箱", "Download inbox"))?;
+    let clipboard = item(
+        "clipboard-settings",
+        label("剪贴板监听设置…", "Clipboard settings…"),
+    )?;
     let queue_divider = PredefinedMenuItem::separator(app)?;
-    let start_queue = item("start-queue", "开始队列")?;
-    let pause_queue = item("pause-queue", "暂停队列派发")?;
-    let pause_all = item("pause-all", "暂停全部任务")?;
+    let start_queue = item("start-queue", label("恢复全部派发", "Resume all dispatch"))?;
+    let pause_queue = item("pause-queue", label("暂停全部派发", "Pause all dispatch"))?;
+    let pause_all = item("pause-all", label("暂停全部任务", "Pause all downloads"))?;
     let quit_divider = PredefinedMenuItem::separator(app)?;
-    let quit = item("quit", "退出归流")?;
-    let menu = Menu::with_items(
+    let quit = item("quit", label("退出归流", "Quit GuiLiu"))?;
+    Menu::with_items(
         app,
         &[
             &open,
@@ -156,7 +224,11 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
             &quit_divider,
             &quit,
         ],
-    )?;
+    )
+}
+
+fn install_tray(app: &AppHandle) -> tauri::Result<()> {
+    let menu = tray_menu(app, false)?;
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("归流下载器")
         .menu(&menu)
@@ -360,6 +432,7 @@ fn main() {
 
     builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(WindowActions::default())
         .setup(move |app| {
             #[cfg(windows)]
@@ -373,6 +446,20 @@ fn main() {
                 }
             }
             let handle = app.handle().clone();
+            let notification_app = handle.clone();
+            app.notification().on_action(move |action| {
+                if action.action_id() != "tap" {
+                    return;
+                }
+                forward_window_action(&notification_app, "downloads", true);
+                if let Some(id) = action
+                    .notification()
+                    .and_then(|item| item.extra().get("jobId"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    let _ = notification_app.emit("notification-job", id);
+                }
+            })?;
             let (info, child) =
                 spawn_engine(&handle).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
             app.manage(EngineHandle {
@@ -409,6 +496,9 @@ fn main() {
             #[cfg(windows)]
             copy_task_text,
             play_download_sound,
+            notify_download,
+            open_official_releases,
+            set_desktop_language,
             #[cfg(windows)]
             get_autostart,
             #[cfg(windows)]

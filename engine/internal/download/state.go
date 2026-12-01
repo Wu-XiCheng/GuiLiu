@@ -28,6 +28,7 @@ func (j *Job) persistedLocked() persistedJob {
 		ID:                   j.ID,
 		URL:                  j.URL,
 		FinalURL:             j.finalURL,
+		Mirrors:              append([]string(nil), j.mirrors...),
 		SourceURL:            j.sourceURL,
 		StrictResume:         j.strictResume,
 		Checksum:             j.checksum,
@@ -37,11 +38,14 @@ func (j *Job) persistedLocked() persistedJob {
 		ExpectedSHA256:       j.expectedSHA256,
 		Issue:                j.issue,
 		ZIPSelection:         j.zipSelection,
+		Site:                 j.site,
+		SiteProgress:         j.siteProgress,
 		FileName:             j.fileName,
 		Path:                 j.path,
 		Dir:                  j.dir,
 		TotalSize:            j.totalSize,
 		Priority:             j.priority,
+		QueueID:              j.queueID,
 		QueueSeq:             j.queueSeq.Load(),
 		Kind:                 j.kind,
 		InfoHash:             j.infoHash,
@@ -53,6 +57,7 @@ func (j *Job) persistedLocked() persistedJob {
 		TorrentFileList:      append([]TorrentFile(nil), j.torrentFileList...),
 		SelectTorrentFiles:   j.selectTorrentFiles,
 		AwaitingTorrentFiles: j.bt.AwaitingFiles,
+		Seed:                 SeedView{Enabled: j.seed.Enabled, Uploaded: j.seed.Uploaded, Error: j.seed.Error},
 		TorrentDone:          j.torrentDone,
 		DirAuto:              j.dirAuto,
 		DirSorted:            j.dirSorted,
@@ -72,28 +77,39 @@ func (j *Job) persistedLocked() persistedJob {
 	}
 }
 
-// saveState writes the resume sidecar atomically. Failures are logged, never
-// fatal: losing one second of progress must not kill a download.
+// saveState writes the resume sidecar atomically. Periodic snapshots are best
+// effort so a failed write does not interrupt a live transfer.
 func (j *Job) saveState() {
 	j.saveMu.Lock()
 	defer j.saveMu.Unlock()
 
 	j.mu.RLock()
+	if j.status == StatusCanceled {
+		j.mu.RUnlock()
+		return
+	}
 	p := j.persistedLocked()
 	j.mu.RUnlock()
 
+	_ = j.writeState(p)
+}
+
+// writeState writes a snapshot while the caller holds saveMu.
+func (j *Job) writeState(p persistedJob) error {
 	raw, err := json.Marshal(p)
 	if err != nil {
-		return
+		return err
 	}
 	path := j.statePath()
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return
+		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
+		return err
 	}
+	return nil
 }
 
 func loadPersisted(path string) (*persistedJob, error) {
@@ -113,6 +129,8 @@ func loadPersisted(path string) (*persistedJob, error) {
 
 // removeState deletes this job's sidecar. Missing files are fine.
 func (j *Job) removeState() {
+	j.saveMu.Lock()
+	defer j.saveMu.Unlock()
 	if err := os.Remove(j.statePath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(os.Stderr, "guiliu: remove state %s: %v\n", j.statePath(), err)
 	}

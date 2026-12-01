@@ -1,37 +1,38 @@
+import { language, tr, trMessage } from "./i18n";
 import type { JobStatus, JobView } from "./types";
 
 export const STATUS_TEXT: Record<JobStatus, string> = {
-  queued: "排队中",
-  downloading: "下载中",
-  paused: "已暂停",
-  completed: "已完成",
-  error: "出错",
-  canceled: "已取消",
+  queued: tr("排队中"),
+  downloading: tr("下载中"),
+  paused: tr("已暂停"),
+  completed: tr("已完成"),
+  error: tr("出错"),
+  canceled: tr("已取消"),
 };
 
 export const DIAGNOSIS: Record<string, [label: string, detail: string]> = {
-  scheduled: ["等待定时", "任务将在设定时间进入下载队列。"],
-  queue_wait: ["等待队列", "任务在等候队列派发，请检查是否暂停队列、超出同时下载数或处于派发时段之外。"],
-  probing: ["探测中", "正在读取文件大小和可用的分段下载能力。"],
-  checking: ["正在校验", "已读取文件数据，正在核对 SHA-256。"],
-  fingerprinting: ["记录指纹", "正在读取本机文件并保存指纹，供以后找回文件。"],
-  disk_wait: ["等待磁盘", "当前磁盘写入或同步已等待超过 750 毫秒。"],
-  bt_metadata: ["获取元数据", "正在寻找能提供种子元数据的对等节点。"],
-  bt_no_peers: ["等待节点", "当前没有已连接的 BT 对等节点。"],
-  bt_no_seeders: ["等待分片", "目前未发现已知的完整做种者，仍可能从现有节点获取部分文件。"],
-  waiting_data: ["等待数据", "暂时没有收到新的数据，还没有能确认具体原因的错误。"],
-  link_rejected: ["链接被拒", "服务器拒绝了请求，链接可能已过期或需要登录。可重新获取下载链接。"],
-  link_missing: ["链接失效", "服务器返回 HTTP 404。可重新获取下载链接。"],
-  server_throttle: ["服务器限流", "服务器返回 HTTP 429。可稍后重试或减少连接数。"],
-  server_error: ["服务器故障", "服务器返回 HTTP 5xx。可稍后重试。"],
-  network_timeout: ["网络超时", "连接或读取数据超时。可检查网络或代理设置。"],
-  file_io: ["文件读写失败", "本机文件系统返回错误。可检查磁盘空间、文件夹权限或文件是否被占用。"],
-  file_missing: ["文件已移动", "原路径不再有这个文件，可以通过找回文件更新路径。"],
+  scheduled: [tr("等待定时"), tr("任务将在设定时间进入下载队列。")],
+  queue_wait: [tr("等待队列"), tr("任务在等候队列派发，请检查是否暂停队列、超出同时下载数或处于派发时段之外。")],
+  probing: [tr("探测中"), tr("正在读取文件大小和可用的分段下载能力。")],
+  checking: [tr("正在校验"), tr("已读取文件数据，正在核对 SHA-256。")],
+  fingerprinting: [tr("记录指纹"), tr("正在读取本机文件并保存指纹，供以后找回文件。")],
+  disk_wait: [tr("等待磁盘"), tr("当前磁盘写入或同步已等待超过 750 毫秒。")],
+  bt_metadata: [tr("获取元数据"), tr("正在寻找能提供种子元数据的对等节点。")],
+  bt_no_peers: [tr("等待节点"), tr("当前没有已连接的 BT 对等节点。")],
+  bt_no_seeders: [tr("等待分片"), tr("目前未发现已知的完整做种者，仍可能从现有节点获取部分文件。")],
+  waiting_data: [tr("等待数据"), tr("暂时没有收到新的数据，还没有能确认具体原因的错误。")],
+  link_rejected: [tr("链接被拒"), tr("服务器拒绝了请求，链接可能已过期或需要登录。可重新获取下载链接。")],
+  link_missing: [tr("链接失效"), tr("服务器返回 HTTP 404。可重新获取下载链接。")],
+  server_throttle: [tr("服务器限流"), tr("服务器返回 HTTP 429。可稍后重试或减少连接数。")],
+  server_error: [tr("服务器故障"), tr("服务器返回 HTTP 5xx。可稍后重试。")],
+  network_timeout: [tr("网络超时"), tr("连接或读取数据超时。可检查网络或代理设置。")],
+  file_io: [tr("文件读写失败"), tr("本机文件系统返回错误。可检查磁盘空间、文件夹权限或文件是否被占用。")],
+  file_missing: [tr("文件已移动"), tr("原路径不再有这个文件，可以通过找回文件更新路径。")],
 };
 
 const PRIORITY_TEXT: Record<string, string> = {
-  high: "高优先",
-  low: "低优先",
+  high: tr("高优先"),
+  low: tr("低优先"),
 };
 
 /**
@@ -39,18 +40,21 @@ const PRIORITY_TEXT: Record<string, string> = {
  * parallel segments. Finished jobs skip it — the status column already says so.
  */
 function jobLineDetail(job: JobView): string {
+  if (job.seed?.active) return tr("正在做种 · 已上传 {0}", formatBytes(job.seed.uploaded));
+  if (job.seed?.enabled) return tr("正在检查做种文件…");
+  if (job.site && job.status === "downloading") return tr("已保存 {0} 个镜像文件", job.site.files);
   if (job.status === "completed" || job.status === "canceled") return "";
   if (job.kind === "torrent") {
-    if (job.bt?.awaitingFiles) return "等待选择文件";
+    if (job.bt?.awaitingFiles) return tr("等待选择文件");
     if (job.status === "downloading" && job.bt && !job.bt.metadataReady) {
-      return job.peers > 0 ? `获取元数据 · ${job.peers} 个连接` : "寻找元数据节点";
+      return job.peers > 0 ? tr("获取元数据 · {0} 个连接", job.peers) : tr("寻找元数据节点");
     }
-    const peers = job.peers > 0 ? `${job.peers} 个对等` : "等待对等连接";
+    const peers = job.peers > 0 ? tr("{0} 个对等", job.peers) : tr("等待对等连接");
     return job.infoHash ? `${peers} · ${job.infoHash.slice(0, 8)}` : peers;
   }
-  if (job.kind === "media") return "媒体下载";
-  if (job.kind === "zip") return "ZIP 条目";
-  return job.supportsRange && job.connections > 1 ? `${job.connections} 连接` : "";
+  if (job.kind === "media") return tr("媒体下载");
+  if (job.kind === "zip") return tr("ZIP 条目");
+  return job.supportsRange && job.connections > 1 ? tr("{0} 连接", job.connections) : "";
 }
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
@@ -75,54 +79,56 @@ export function formatSpeed(n: number): string {
 function formatEta(remaining: number, speed: number): string {
   if (speed <= 0 || remaining <= 0) return "";
   const seconds = Math.round(remaining / speed);
-  if (seconds < 1) return "即将完成";
-  if (seconds < 60) return `约剩 ${seconds} 秒`;
+  if (seconds < 1) return tr("即将完成");
+  if (seconds < 60) return tr("约剩 {0} 秒", seconds);
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `约剩 ${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+  if (minutes < 60) return tr("约剩 {0}:{1}", minutes, String(seconds % 60).padStart(2, "0"));
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
-  return rest > 0 ? `约剩 ${hours} 小时 ${rest} 分` : `约剩 ${hours} 小时`;
+  return rest > 0 ? tr("约剩 {0} 小时 {1} 分", hours, rest) : tr("约剩 {0} 小时", hours);
 }
 
 /** Actions still offered for a job in the given state. */
 export function actionsFor(job: JobView): Array<{ action: string; label: string; danger?: boolean }> {
-  const detail = { action: "detail", label: "详情" };
+  const detail = { action: "detail", label: tr("详情") };
   switch (job.status) {
     case "downloading":
       return [
-        { action: "pause", label: "暂停" },
-        { action: "cancel", label: "取消", danger: true },
+        { action: "pause", label: tr("暂停") },
+        { action: "cancel", label: tr("取消"), danger: true },
         detail,
       ];
     case "queued":
       return [
-        job.startAt ? { action: "resume", label: "提前排队" } : { action: "pause", label: "暂停" },
-        { action: "cancel", label: "取消", danger: true },
+        job.startAt ? { action: "resume", label: tr("提前排队") } : { action: "pause", label: tr("暂停") },
+        { action: "cancel", label: tr("取消"), danger: true },
         detail,
       ];
     case "paused":
       return [
-        job.bt?.awaitingFiles ? { action: "detail", label: "选择文件" } : { action: "resume", label: "继续" },
-        { action: "cancel", label: "取消", danger: true },
+        job.bt?.awaitingFiles ? { action: "detail", label: tr("选择文件") } : { action: "resume", label: tr("继续") },
+        { action: "cancel", label: tr("取消"), danger: true },
         detail,
       ];
     case "error":
-      if (job.completedAt) return [{ action: "find-file", label: "找回文件" }, { action: "remove", label: "移除记录", danger: true }, detail];
+      if (job.completedAt) return job.kind === "site"
+        ? [{ action: "remove", label: tr("移除记录"), danger: true }, detail]
+        : [{ action: "find-file", label: tr("找回文件") }, { action: "remove", label: tr("移除记录"), danger: true }, detail];
       return [
-        job.kind === "http" && (job.diagnosis === "link_rejected" || job.diagnosis === "link_missing")
-          ? { action: "refresh-link", label: "换链接" } : { action: "resume", label: "重试" },
-        { action: "cancel", label: "取消", danger: true },
+        job.kind === "http" && !job.mirrors?.length && (job.diagnosis === "link_rejected" || job.diagnosis === "link_missing")
+          ? { action: "refresh-link", label: tr("换链接") } : { action: "resume", label: tr("重试") },
+        { action: "cancel", label: tr("取消"), danger: true },
         detail,
       ];
     case "completed":
       return [
-        { action: "open", label: "打开" },
-        { action: "reveal", label: "打开位置" },
-        { action: "remove", label: "移除记录", danger: true },
+        { action: "open", label: tr("打开") },
+        { action: "reveal", label: tr("打开位置") },
+        { action: "remove", label: tr("移除记录"), danger: true },
         detail,
       ];
     case "canceled":
-      return [detail, { action: "remove", label: "移除记录", danger: true }];
+      return [detail, { action: "remove", label: tr("移除记录"), danger: true }];
   }
 }
 
@@ -201,30 +207,31 @@ class JobRow {
     });
   }
 
-  update(job: JobView): void {
+  update(job: JobView, queueLabel = ""): void {
     this.el.dataset.status = job.status;
     let name = job.fileName;
     if (!name && job.kind === "http") {
       try { name = decodeURIComponent(new URL(job.url).pathname.split("/").at(-1) ?? ""); } catch { /* use the fallback label */ }
     }
-    this.name.textContent = name || "等待解析";
+    this.name.textContent = name || tr("等待解析");
     this.name.title = job.path || job.url;
-    this.pick.setAttribute("aria-label", `选择 ${this.name.textContent}`);
+    this.pick.setAttribute("aria-label", tr("选择 {0}", this.name.textContent));
     this.fileIcon.dataset.category = job.category;
     const extension = name.match(/\.([a-z0-9]{1,5})$/i)?.[1];
-    this.fileIcon.textContent = (extension || (job.kind === "torrent" ? "BT" : "文件")).toUpperCase();
+    this.fileIcon.textContent = (extension || (job.kind === "torrent" ? "BT" : tr("文件"))).toUpperCase();
 
     this.status.dataset.status = job.status;
     const diagnosis = job.diagnosis ? DIAGNOSIS[job.diagnosis] : undefined;
-    this.statusText.textContent = diagnosis?.[0] ?? (job.status === "downloading" && job.checksum === "checking" ? "正在校验"
-      : job.startAt && job.status === "queued" ? "等待定时" : STATUS_TEXT[job.status]);
-    this.statusText.title = diagnosis?.[1] ?? (job.startAt ? new Date(job.startAt).toLocaleString() : "");
+    this.statusText.textContent = job.seed?.active ? tr("做种中") : diagnosis?.[0] ?? (job.status === "downloading" && job.checksum === "checking" ? tr("正在校验")
+      : job.startAt && job.status === "queued" ? tr("等待定时") : STATUS_TEXT[job.status]);
+    this.statusText.title = diagnosis?.[1] ?? (job.startAt ? new Date(job.startAt).toLocaleString(language) : "");
 
-    const total = job.totalSize > 0 ? formatBytes(job.totalSize) : "未知大小";
+    const total = job.totalSize > 0 ? formatBytes(job.totalSize) : tr("未知大小");
     this.size.textContent = job.status === "completed" ? total : `${formatBytes(job.downloaded)} / ${total}`;
     this.size.title = this.size.textContent;
     this.speed.textContent = job.status === "downloading" ? formatSpeed(job.speed) : "—";
-    this.conns.textContent = jobLineDetail(job);
+    this.conns.textContent = [jobLineDetail(job), queueLabel].filter(Boolean).join(" · ");
+    this.conns.title = this.conns.textContent;
     this.eta.textContent =
       job.status === "downloading"
         ? formatEta(job.totalSize - job.downloaded, job.speed)
@@ -237,7 +244,7 @@ class JobRow {
     // A torrent job downloads from a swarm, not from one URL; the tag keeps
     // that visible once the row no longer shows peer counts.
     this.kind.hidden = job.kind !== "torrent";
-    this.kind.textContent = "种子";
+    this.kind.textContent = tr("种子");
 
     const pct =
       job.totalSize > 0
@@ -254,7 +261,7 @@ class JobRow {
 
     if (job.error) {
       this.error.hidden = false;
-      this.error.textContent = job.error;
+      this.error.textContent = trMessage(job.error);
     } else {
       this.error.hidden = true;
       this.error.textContent = "";
@@ -280,7 +287,7 @@ class JobRow {
         menu.className = "job-menu";
         const toggle = document.createElement("summary");
         toggle.textContent = "···";
-        toggle.setAttribute("aria-label", "更多操作");
+        toggle.setAttribute("aria-label", tr("更多操作"));
         const panel = document.createElement("div");
         panel.className = "job-menu-panel";
         panel.append(...rest.map(buttonFor));
@@ -352,6 +359,7 @@ export interface JobListOptions {
   onToggle?: (id: string, picked: boolean) => void;
   /** Let rows be dragged to change the queue order (downloads page only). */
   draggable?: boolean;
+  queueLabel?: (job: JobView) => string;
 }
 
 export class JobList {
@@ -375,7 +383,7 @@ export class JobList {
         row = new JobRow(job, this.opts.onToggle);
         this.rows.set(job.id, row);
       }
-      row.update(job);
+      row.update(job, this.opts.queueLabel?.(job));
       row.setPicked(this.opts.selected?.has(job.id) ?? false, this.opts.selectable ?? false);
       row.el.draggable = this.opts.draggable ?? false;
       // Keep DOM order in sync with the newest-first API order.

@@ -10,13 +10,18 @@ import { TorrentPicker } from "./torrent-picker";
 import { completedFor, linkIdentity, recoveryFor, wireInbox } from "./inbox";
 import { wirePresets } from "./presets";
 import { wireDownloadWorkbench } from "./download-tools";
+import { language, tr, trMessage, wireLanguage } from "./i18n";
+import { notifyTransitions, wireNotifications, wireUpdates } from "./desktop-events";
+import { wireSiteCapture, wireSiteLogins } from "./site-tools";
 import { wireFileRecovery } from "./file-recovery";
+import { DEFAULT_QUEUE, fillQueueSelect, queueName, wireQueueEditor } from "./queues";
 import type { ContextAction, ContextGroup } from "./context-menu";
 import { expandLinkTemplates } from "./link-list";
 import { clipboardEnabled, clipboardSuffixes, DEFAULT_SUFFIXES, parseSuffixes, saveClipboardPreferences } from "./clipboard-settings";
 import type {
   AfterAllDone,
   CategoryKind,
+  DownloadQueue,
   JobView,
   PowerState,
   Priority,
@@ -33,8 +38,8 @@ type Filter = "all" | "downloading" | "paused" | "completed" | "error";
 type TaskSource = "manual" | "clipboard" | "extension";
 
 const SOURCE_LABEL: Record<Exclude<TaskSource, "manual">, string> = {
-  clipboard: "从剪贴板识别到链接",
-  extension: "从浏览器收到链接",
+  clipboard: tr("从剪贴板识别到链接"),
+  extension: tr("从浏览器收到链接"),
 };
 
 const CATEGORY_KINDS: CategoryKind[] = [
@@ -48,19 +53,19 @@ const CATEGORY_KINDS: CategoryKind[] = [
 ];
 
 const PAGE_TITLES: Record<Page, string> = {
-  overview: "总览",
-  downloads: "下载管理",
-  inbox: "下载收件箱",
-  tools: "下载工具",
-  settings: "设置",
+  overview: tr("总览"),
+  downloads: tr("下载管理"),
+  inbox: tr("下载收件箱"),
+  tools: tr("下载工具"),
+  settings: tr("设置"),
 };
 
 const FILTER_EMPTY: Record<Filter, string> = {
-  all: "还没有任务",
-  downloading: "没有正在下载的任务",
-  paused: "没有暂停的任务",
-  completed: "还没有完成的任务",
-  error: "没有出错的任务",
+  all: tr("还没有任务"),
+  downloading: tr("没有正在下载的任务"),
+  paused: tr("没有暂停的任务"),
+  completed: tr("还没有完成的任务"),
+  error: tr("没有出错的任务"),
 };
 
 // ---------- elements ----------
@@ -77,6 +82,10 @@ const navActive = $("nav-active");
 const toastEl = $("toast");
 const bulkBar = $("bulk-bar");
 const bulkCount = $("bulk-count");
+const queueFilter = $<HTMLSelectElement>("job-queue");
+const newQueue = $<HTMLSelectElement>("new-queue");
+const targetQueue = $<HTMLSelectElement>("job-target-queue");
+const moveQueueButton = $<HTMLButtonElement>("move-job-queue-submit");
 
 const statAll = $("stat-all");
 const statActive = $("stat-active");
@@ -126,6 +135,7 @@ const recentList = new JobList(recentListEl);
 const allList = new JobList(jobListEl, emptyState, {
   selectable: true,
   draggable: true,
+  queueLabel: (job) => downloadQueues().length > 1 ? queueName(queueByID(job.queueId)) : "",
   selected,
   onToggle: (id, picked) => {
     if (picked) selected.add(id);
@@ -149,6 +159,8 @@ let inbox: ReturnType<typeof wireInbox>;
 let presets: ReturnType<typeof wirePresets>;
 let downloadWorkbench: ReturnType<typeof wireDownloadWorkbench>;
 let fileRecovery: ReturnType<typeof wireFileRecovery>;
+let loadSiteLogins: ReturnType<typeof wireSiteLogins>;
+let loadQueueEditor: ReturnType<typeof wireQueueEditor>;
 let probedDraft = "";
 let readingSeed = false;
 let seedReadID = 0;
@@ -162,6 +174,7 @@ let siteLimits: SiteLimit[] = [];
 /** Job shown in the detail dialog, if any. */
 let detailId = "";
 let detailSelectionId = "";
+let movingJobID = "";
 
 // ---------- small helpers ----------
 
@@ -256,12 +269,13 @@ function wireSettingsTabs(): void {
       $(button.getAttribute("aria-controls") ?? "").hidden = !active;
     }
     $("settings-scroll").scrollTop = 0;
-    $("settings-foot").hidden = ["about", "browser", "remote", "media"].includes(selectedSettings);
-    settingsSave.textContent = selectedSettings === "clipboard" ? "保存监听规则" : "保存设置";
+    $("settings-foot").hidden = ["about", "browser", "remote", "media", "logins"].includes(selectedSettings);
+    settingsSave.textContent = selectedSettings === "clipboard" ? tr("保存监听规则") : tr("保存设置");
     saveState.textContent = "";
     saveState.className = "save-state";
     if (selectedSettings === "browser") void loadBrowserSetup();
     if (selectedSettings === "remote") void loadRemote();
+    if (selectedSettings === "logins") void loadSiteLogins();
     if (selectedSettings === "trackers") void refreshBTNetwork();
     if (selectedSettings === "media") void refreshMediaTools();
   }
@@ -308,11 +322,11 @@ function updateStats(): void {
   statDone.textContent = String(completed.length);
   statTotal.textContent = formatBytes(allBytes);
   const transferStatus = $("transfer-status");
-  transferStatus.textContent = downloading.length ? `${downloading.length} 项传输中` : "空闲";
+  transferStatus.textContent = downloading.length ? tr("{0} 项传输中", downloading.length) : tr("空闲");
   transferStatus.classList.toggle("active", downloading.length > 0);
 
-  statCount.textContent = `${jobs.length} 个任务`;
-  statSpeed.textContent = downloading.length > 0 ? `${downloading.length} 个下载中 · ${formatSpeed(speed)}` : "";
+  statCount.textContent = tr("{0} 个任务", jobs.length);
+  statSpeed.textContent = downloading.length > 0 ? tr("{0} 个下载中 · {1}", downloading.length, formatSpeed(speed)) : "";
 
   navActive.hidden = downloading.length === 0;
   navActive.textContent = String(downloading.length);
@@ -330,8 +344,8 @@ function updateStats(): void {
     if (!jobs.some((j) => j.id === id)) selected.delete(id);
   }
   allList.update(shown);
-  emptyTitle.textContent = search || category ? "没有匹配的任务" : FILTER_EMPTY[filter];
-  listMeta.textContent = jobs.length > 0 ? `${shown.length} / ${jobs.length} 项` : "";
+  emptyTitle.textContent = search || category || queueFilter.value ? tr("没有匹配的任务") : FILTER_EMPTY[filter];
+  listMeta.textContent = jobs.length > 0 ? tr("{0} / {1} 项", shown.length, jobs.length) : "";
   syncBulk();
 }
 
@@ -353,6 +367,7 @@ function visibleJobs(): JobView[] {
   const search = $<HTMLInputElement>("job-search").value.trim().toLocaleLowerCase();
   const category = $<HTMLSelectElement>("job-category").value;
   return applyFilter(jobs).filter((job) => (!category || (job.category ?? "other") === category)
+    && (!queueFilter.value || queueByID(job.queueId).id === queueFilter.value)
     && (!search || [job.fileName, job.url, job.finalUrl].some((value) => value.toLocaleLowerCase().includes(search))));
 }
 
@@ -360,18 +375,19 @@ function visibleJobs(): JobView[] {
  *  honest when rows disappear. */
 function syncBulk(): void {
   bulkBar.hidden = selected.size === 0;
-  bulkCount.textContent = `已选 ${selected.size} 项`;
+  bulkCount.textContent = tr("已选 {0} 项", selected.size);
 }
 
 function applyJobs(next: JobView[]): void {
   if (jobsLoaded && next.some((job) => job.bt?.awaitingFiles && !jobs.find(({ id }) => id === job.id)?.bt?.awaitingFiles)) {
-    toast("种子文件清单已就绪，请在下载列表中选择文件。");
+    toast(tr("种子文件清单已就绪，请在下载列表中选择文件。"));
   }
   if (jobsLoaded && localStorage.getItem(soundKey) === "1") {
     const oldStatuses = new Map(jobs.map(({ id, status }) => [id, status]));
     const recent = next.filter(({ id, status }) => (status === "completed" || status === "error") && oldStatuses.get(id) !== status);
     if (recent.length > 0) void invoke("play_download_sound", { succeeded: recent.every(({ status }) => status === "completed") }).catch(() => {});
   }
+  if (jobsLoaded) notifyTransitions(next, jobs);
   jobsLoaded = true;
   jobs = next;
   inbox.jobsChanged();
@@ -381,7 +397,7 @@ function applyJobs(next: JobView[]): void {
   if (liveSpeed > 0) samples.set(now, Math.max(liveSpeed, samples.get(now) ?? 0));
   renderSpeedHistory();
   updateStats();
-  engineState.textContent = "引擎就绪";
+  engineState.textContent = tr("引擎就绪");
   engineState.classList.remove("failed");
   engineState.classList.add("ready");
   // Keep an open detail dialog live; close it if the job vanished.
@@ -458,7 +474,7 @@ async function copyText(value: string, message: string): Promise<void> {
     else await navigator.clipboard.writeText(value);
     toast(message);
   } catch {
-    toast("无法写入剪贴板，请重试");
+    toast(tr("无法写入剪贴板，请重试"));
   }
 }
 
@@ -468,11 +484,11 @@ function jobContextGroups(job: JobView, inDownloads: boolean): ContextGroup[] {
   for (const { action, label, danger } of actionsFor(job)) {
     if (action === "detail") continue;
     if (action === "cancel") {
-      destructive.push({ label: "取消下载…", danger: true, run: async () => {
+      destructive.push({ label: tr("取消下载…"), danger: true, run: async () => {
         try {
-          const message = "取消后，归流会清理此任务未完成的下载数据。";
+          const message = tr("取消后，归流会清理此任务未完成的下载数据。");
           const confirmed = isTauri()
-            ? await (await import("@tauri-apps/plugin-dialog")).confirm(message, { title: "取消下载", kind: "warning" })
+            ? await (await import("@tauri-apps/plugin-dialog")).confirm(message, { title: tr("取消下载"), kind: "warning" })
             : window.confirm(message);
           if (confirmed) await runAction(job.id, action);
         } catch (error) {
@@ -481,38 +497,38 @@ function jobContextGroups(job: JobView, inDownloads: boolean): ContextGroup[] {
       } });
     } else {
       const target = danger ? destructive : transfer;
-      target.push({ label: action === "open" ? "打开文件" : action === "reveal" ? "在文件夹中显示" : label,
+      target.push({ label: action === "open" ? tr("打开文件") : action === "reveal" ? tr("在文件夹中显示") : label,
         danger, run: () => runAction(job.id, action) });
     }
   }
   const info: ContextAction[] = [];
   const link = job.magnet || job.url;
-  if (link) info.push({ label: "复制下载链接", run: () => copyText(link, "已复制下载链接") });
-  if (job.path) info.push({ label: "复制文件路径", run: () => copyText(job.path, "已复制文件路径") });
-  if (!job.completedAt && job.kind === "http" && ["paused", "error"].includes(job.status)) {
-    info.push({ label: "替换下载链接…", run: () => {
+  if (link) info.push({ label: tr("复制下载链接"), run: () => copyText(link, tr("已复制下载链接")) });
+  if (job.path) info.push({ label: tr("复制文件路径"), run: () => copyText(job.path, tr("已复制文件路径")) });
+  if (!job.completedAt && job.kind === "http" && !job.mirrors?.length && ["paused", "error"].includes(job.status)) {
+    info.push({ label: tr("替换下载链接…"), run: () => {
       openDetail(job.id);
       $("replacement-url").focus();
     } });
   }
-  if (editableTrackers(job)) info.push({ label: "Tracker 设置…", run: () => {
+  if (editableTrackers(job)) info.push({ label: tr("Tracker 设置…"), run: () => {
     openDetail(job.id);
     jobTrackers.focus();
   } });
-  if (job.completedAt && job.kind !== "torrent" && job.status === "completed") {
-    info.push({ label: "找回或更新文件位置…", run: () => runAction(job.id, "find-file") });
+  if (job.completedAt && job.kind !== "torrent" && job.kind !== "site" && job.status === "completed") {
+    info.push({ label: tr("找回或更新文件位置…"), run: () => runAction(job.id, "find-file") });
   }
-  info.push({ label: job.bt?.awaitingFiles ? "选择文件…" : "任务详情", run: () => openDetail(job.id) });
+  info.push({ label: job.bt?.awaitingFiles ? tr("选择文件…") : tr("任务详情"), run: () => openDetail(job.id) });
 
   const groups: ContextGroup[] = [{ actions: transfer }, { actions: info }];
   if (job.status !== "completed" && job.status !== "canceled") {
-    groups.push({ label: "队列优先级", actions: (["high", "normal", "low"] as const).map((priority) => ({
+    groups.push({ label: tr("队列优先级"), actions: (["high", "normal", "low"] as const).map((priority) => ({
       label: PRIORITY_LABEL[priority],
       checked: (job.priority || "normal") === priority,
       run: async () => {
         try {
           await api.setPriority(job.id, priority);
-          toast(`已设为${PRIORITY_LABEL[priority]}`);
+          toast(tr("已设为{0}", PRIORITY_LABEL[priority]));
         } catch (error) {
           toast(error instanceof Error ? error.message : String(error));
         }
@@ -522,11 +538,11 @@ function jobContextGroups(job: JobView, inDownloads: boolean): ContextGroup[] {
   if (inDownloads && selected.size > 1 && selected.has(job.id)) {
     const picked = jobs.filter(({ id }) => selected.has(id));
     const actions: ContextAction[] = [];
-    if (picked.some(canPauseJob)) actions.push({ label: "暂停所选任务", run: () => bulkAction("pause") });
-    if (picked.some(canResumeJob)) actions.push({ label: "继续或重试所选任务", run: () => bulkAction("resume") });
-    actions.push({ label: "导出所选链接…", run: exportLinks });
-    actions.push({ label: "导出所选清单…", run: downloadWorkbench.exportCollection });
-    groups.push({ label: `已选 ${picked.length} 项`, actions });
+    if (picked.some(canPauseJob)) actions.push({ label: tr("暂停所选任务"), run: () => bulkAction("pause") });
+    if (picked.some(canResumeJob)) actions.push({ label: tr("继续或重试所选任务"), run: () => bulkAction("resume") });
+    actions.push({ label: tr("导出所选链接…"), run: exportLinks });
+    actions.push({ label: tr("导出所选清单…"), run: downloadWorkbench.exportCollection });
+    groups.push({ label: tr("已选 {0} 项", picked.length), actions });
   }
   groups.push({ actions: destructive });
   return groups;
@@ -546,27 +562,30 @@ function downloadContext(target: Element): { anchor: HTMLElement; groups: Contex
   if (!recent && !inDownloads) return;
 
   const add: ContextAction[] = [
-    { label: "新建任务…", run: () => openNewTask("", "manual") },
-    { label: "粘贴下载链接…", run: async () => {
+    { label: tr("新建任务…"), run: () => openNewTask("", "manual") },
+    { label: tr("粘贴下载链接…"), run: async () => {
       await openNewTask("", "manual");
       await pasteFromClipboard();
     } },
-    { label: "导入链接…", run: () => $("link-file").click() },
+    { label: tr("导入链接…"), run: () => $("link-file").click() },
   ];
   const list: ContextAction[] = [];
-  if (inDownloads && visibleJobs().length) list.push({ label: "选择当前列表全部任务", run: () => {
+  if (inDownloads && visibleJobs().length) list.push({ label: tr("选择当前列表全部任务"), run: () => {
     for (const { id } of visibleJobs()) selected.add(id);
     updateStats();
   } });
-  if (inDownloads && selected.size) list.push({ label: "取消选择", run: () => {
+  if (inDownloads && selected.size) list.push({ label: tr("取消选择"), run: () => {
     selected.clear();
     updateStats();
   } });
-  if (inDownloads && (selected.size || visibleJobs().length)) list.push({ label: "导出链接…", run: exportLinks });
-  if (recent) list.push({ label: "打开下载管理", run: () => setPage("downloads") });
+  if (inDownloads && (selected.size || visibleJobs().length)) list.push({ label: tr("导出链接…"), run: exportLinks });
+  if (recent) list.push({ label: tr("打开下载管理"), run: () => setPage("downloads") });
   const queue: ContextAction[] = [];
-  if (currentSettings) queue.push({ label: currentSettings.queuePaused ? "开始队列" : "暂停队列", run: () => changeQueue("toggle") });
-  if (jobs.some(canPauseJob)) queue.push({ label: "暂停全部任务", run: () => changeQueue("pause-all") });
+  if (currentSettings) {
+    const id = inDownloads ? queueFilter.value : "";
+    queue.push({ label: queueActionLabel(id), run: () => changeQueue("toggle", id) });
+  }
+  if (jobs.some(canPauseJob)) queue.push({ label: tr("暂停全部任务"), run: () => changeQueue("pause-all") });
   return { anchor: recent ?? downloadArea, groups: [{ actions: add }, { actions: list }, { actions: queue }] };
 }
 
@@ -582,9 +601,9 @@ function wireFilters(): void {
 }
 
 const PRIORITY_LABEL: Record<Priority, string> = {
-  high: "高优先级",
-  normal: "普通优先级",
-  low: "低优先级",
+  high: tr("高优先级"),
+  normal: tr("普通优先级"),
+  low: tr("低优先级"),
 };
 
 function canPauseJob(job: JobView): boolean {
@@ -621,7 +640,7 @@ async function bulkAction(kind: string): Promise<void> {
       failed += 1;
     }
   }
-  toast(failed > 0 ? `${done} 项已处理，${failed} 项失败` : `已处理 ${done} 项`);
+  toast(failed > 0 ? tr("{0} 项已处理，{1} 项失败", done, failed) : tr("已处理 {0} 项", done));
   updateStats();
 }
 
@@ -635,7 +654,7 @@ async function bulkSetPriority(priority: Priority): Promise<void> {
       failed += 1;
     }
   }
-  toast(failed > 0 ? `部分任务未能改优先级（${failed} 项）` : `已设为${PRIORITY_LABEL[priority]}`);
+  toast(failed > 0 ? tr("部分任务未能改优先级（{0} 项）", failed) : tr("已设为{0}", PRIORITY_LABEL[priority]));
   updateStats();
 }
 
@@ -668,14 +687,14 @@ function receiveCapture(capture: BrowserLink, source: Exclude<TaskSource, "manua
   const activeUrl = newTask.hidden ? "" : extractUrls(urlField.value).join("\n");
   if (url === activeUrl || url === pendingUrl || capturedTasks.some((item) => item.url === url)) return;
   if (capturedTasks.length >= 16) {
-    toast("待确认链接已满，请处理后重试");
+    toast(tr("待确认链接已满，请处理后重试"));
     return;
   }
   capturedTasks.push({ ...capture, url, source });
   if (newTask.hidden) {
     openNextCapture();
   } else {
-    toast(`已捕获链接，还有 ${capturedTasks.length} 组等待确认`);
+    toast(tr("已捕获链接，还有 {0} 组等待确认", capturedTasks.length));
   }
 }
 
@@ -687,7 +706,7 @@ function openNextCapture(): void {
 
 async function openNewTask(url: string, from: TaskSource, fileName = "", mediaUrls: string[] = [], sourceUrl = "", inboxUrls: string[] = []): Promise<void> {
   if (!newTask.hidden) {
-    toast("已有一个新建任务窗口在等确认");
+    toast(tr("已有一个新建任务窗口在等确认"));
     return;
   }
   pendingUrl = url;
@@ -700,8 +719,13 @@ async function openNewTask(url: string, from: TaskSource, fileName = "", mediaUr
   sourceNote.hidden = from === "manual";
   if (from !== "manual") sourceNote.textContent = SOURCE_LABEL[from];
   urlField.value = url;
+  $<HTMLDetailsElement>("new-mirror-options").open = false;
+  $<HTMLTextAreaElement>("new-mirrors").value = "";
+  $<HTMLInputElement>("new-sha256").value = "";
+  newQueue.value = from === "manual" && !$("page-downloads").hidden && queueFilter.value
+    ? queueFilter.value : DEFAULT_QUEUE.id;
   startAtInput.value = "";
-  startTaskButton.textContent = "开始下载";
+  startTaskButton.textContent = tr("开始下载");
   fileNameInput.value = fileName;
   dirInput.value = currentSettings?.downloadDir ?? "";
   connsInput.value = String(currentSettings?.connections ?? 8);
@@ -727,30 +751,30 @@ async function openNewTask(url: string, from: TaskSource, fileName = "", mediaUr
   if (count > 1) {
     urlField.focus();
     probeInfo.hidden = false;
-    probeInfo.textContent = `已捕获 ${count} 个链接 · 确认后按默认设置批量添加`;
+    probeInfo.textContent = tr("已捕获 {0} 个链接 · 确认后按默认设置批量添加", count);
     return;
   }
   if (isMagnet(url.trim())) {
     fileNameInput.focus();
     probeInfo.hidden = false;
-    probeInfo.textContent = "磁力链接 · 开始后在后台抓取种子元数据";
+    probeInfo.textContent = tr("磁力链接 · 开始后在后台抓取种子元数据");
     return;
   }
-  if (mediaLink(url.trim())) {
+  if (mediaLink(url.trim()) || isFTP(url.trim())) {
     fileNameInput.focus();
     return;
   }
   fileNameInput.focus();
   probeInfo.hidden = false;
-  probeInfo.textContent = "正在探测服务器…";
+  probeInfo.textContent = tr("正在探测服务器…");
   const sameDraft = () => !newTask.hidden && draftVersion === version && urlField.value === url && !pendingSeed;
 
   try {
     const probe = await api.probe(url);
     if (!sameDraft()) return;
     const conns = currentSettings?.connections ?? 8;
-    const size = probe.size > 0 ? formatBytes(probe.size) : "大小未知";
-    const shape = probe.ranges ? `支持分段，可开 ${conns} 路` : "不支持分段，将单流下载";
+    const size = probe.size > 0 ? formatBytes(probe.size) : tr("大小未知");
+    const shape = probe.ranges ? tr("支持分段，可开 {0} 路", conns) : tr("不支持分段，将单流下载");
     probeInfo.textContent = `${size} · ${shape}`;
     if (probe.fileName && !fileNameInput.value) {
       fileNameInput.value = probe.fileName;
@@ -763,7 +787,7 @@ async function openNewTask(url: string, from: TaskSource, fileName = "", mediaUr
     renderCaptureOptions();
   } catch {
     if (!sameDraft()) return;
-    probeInfo.textContent = "服务器没有回应探测请求，仍可直接尝试下载。";
+    probeInfo.textContent = tr("服务器没有回应探测请求，仍可直接尝试下载。");
   }
 }
 
@@ -788,20 +812,27 @@ function syncTaskMode(): void {
   const torrent = pendingSeed !== null || isMagnet(urlField.value);
   newTask.classList.toggle("torrent-mode", torrent);
   const magnet = pendingSeed === null && extractUrls(urlField.value).some(isMagnet);
-  const media = pendingSeed === null && extractUrls(urlField.value).some(mediaLink);
+  const links = extractUrls(urlField.value);
+  const media = pendingSeed === null && links.some(mediaLink);
+  const ftp = pendingSeed === null && links.length === 1 && !!links[0] && isFTP(links[0]);
+  newTask.classList.toggle("ftp-mode", ftp);
+  $("new-mirror-options").hidden = pendingSeed !== null || magnet || media || ftp || links.length > 1;
   newTask.classList.toggle("media-mode", media);
   $("new-trackers-row").hidden = pendingSeed === null && !magnet;
   $("new-public-magnet-row").hidden = !magnet;
   $("new-select-files-row").hidden = !magnet;
   if (pendingSeed) {
     probeInfo.hidden = false;
-    probeInfo.textContent = "种子文件 · 文件名与大小由种子决定，保存位置是它所在的目录";
+    probeInfo.textContent = tr("种子文件 · 文件名与大小由种子决定，保存位置是它所在的目录");
   } else if (isMagnet(urlField.value)) {
     probeInfo.hidden = false;
-    probeInfo.textContent = "磁力链接 · 开始后在后台抓取种子元数据";
+    probeInfo.textContent = tr("磁力链接 · 开始后在后台抓取种子元数据");
   } else if (media) {
     probeInfo.hidden = false;
-    probeInfo.textContent = "媒体任务 · 解析视频或播放列表，下载后合并音视频";
+    probeInfo.textContent = tr("媒体任务 · 解析视频或播放列表，下载后合并音视频");
+  } else if (ftp) {
+    probeInfo.hidden = false;
+    probeInfo.textContent = tr("FTP 文件 · 使用单连接，FTPS 登录可在设置中管理。");
   } else {
     probeInfo.hidden = true;
     probeInfo.textContent = "";
@@ -826,8 +857,8 @@ function renderCaptureOptions(): void {
   $("capture-options").hidden = !completed && !recover;
   $("capture-open").hidden = !completed;
   $("capture-recover").hidden = !recover;
-  $("capture-match").textContent = completed ? `已有下载记录 · ${completed.fileName}`
-    : recover ? `可接续 ${recover.fileName || "失败任务"} · 已下载 ${formatBytes(recover.downloaded)}` : "";
+  $("capture-match").textContent = completed ? tr("已有下载记录 · {0}", completed.fileName)
+    : recover ? tr("可接续 {0} · 已下载 {1}", recover.fileName || tr("失败任务"), formatBytes(recover.downloaded)) : "";
 }
 
 function wireCaptureOptions(): void {
@@ -860,12 +891,12 @@ function wireCaptureOptions(): void {
     const job = draft && recoveryFor(draft, jobs);
     if (!draft || !job || startTaskButton.disabled) return;
     recover.disabled = startTaskButton.disabled = laterTaskButton.disabled = true;
-    taskHint.textContent = "正在验证新链接…";
+    taskHint.textContent = tr("正在验证新链接…");
     taskHint.className = "save-state";
     try {
       await api.replaceUrl(job.id, draft.url, true);
       closeNewTask();
-      toast("链接已更新，原任务将从断点继续");
+      toast(tr("链接已更新，原任务将从断点继续"));
     } catch (error) {
       setHint(error instanceof Error ? error.message : String(error), true);
     } finally {
@@ -890,15 +921,15 @@ function clearSeed(): void {
 
 /** Reads a chosen .torrent into base64 so it can travel as JSON. */
 async function readSeedFile(file: File): Promise<void> {
-  if (file.size > 2 * 1024 * 1024) return setHint("种子文件最大为 2 MiB。", true);
+  if (file.size > 2 * 1024 * 1024) return setHint(tr("种子文件最大为 2 MiB。"), true);
   const sequence = ++seedReadID;
   readingSeed = true;
-  setHint("正在读取种子文件清单…");
+  setHint(tr("正在读取种子文件清单…"));
   try {
     const data = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
-      reader.onerror = () => reject(new Error("这个种子文件读不出来"));
+      reader.onerror = () => reject(new Error(tr("这个种子文件读不出来")));
       reader.readAsDataURL(file);
     });
     const files = await api.previewTorrent(data);
@@ -920,12 +951,12 @@ async function readSeedFile(file: File): Promise<void> {
 
 async function confirmNewTask(later = false): Promise<void> {
   if (startTaskButton.disabled) return;
-  if (readingSeed) return setHint("请等种子文件清单读取完成。");
+  if (readingSeed) return setHint(tr("请等种子文件清单读取完成。"));
   let startAt: string | undefined;
   if (startAtInput.value && !later) {
     const date = new Date(startAtInput.value);
     if (!(date.getTime() > Date.now())) {
-      taskHint.textContent = "请选择将来的开始时间。";
+      taskHint.textContent = tr("请选择将来的开始时间。");
       taskHint.className = "save-state bad";
       startAtInput.focus();
       return;
@@ -936,23 +967,26 @@ async function confirmNewTask(later = false): Promise<void> {
   const dir = dirInput.value.trim();
   const conns = Number(connsInput.value);
   const priority = $<HTMLSelectElement>("new-priority").value as Priority;
-  const common = { priority, later: later || undefined, startAt };
+  const common = { priority, later: later || undefined, startAt, queueId: newQueue.value || undefined };
   try {
     const seed = pendingSeed;
     const files = seed ? seedPicker.selection() : undefined;
-    if (files?.length === 0) throw new Error("请至少选择一个文件。");
+    if (files?.length === 0) throw new Error(tr("请至少选择一个文件。"));
     const trackers = trackerLines(newTrackers.value);
     const links = seed ? [] : [...new Set(extractUrls(expandLinkTemplates(urlField.value)))];
+    const useMirrors = links.length === 1 && !$("new-mirror-options").hidden;
+    const mirrors = useMirrors ? $<HTMLTextAreaElement>("new-mirrors").value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) : undefined;
+    const sha256 = useMirrors ? $<HTMLInputElement>("new-sha256").value.trim() || undefined : undefined;
     if (!seed && links.length === 0) {
       urlField.focus();
-      throw new Error("先填一个 HTTP(S) 链接或磁力链接。");
+      throw new Error(tr("先填一个 HTTP(S)、FTP、FTPS 或磁力链接。"));
     }
     startTaskButton.disabled = true;
     laterTaskButton.disabled = true;
-    taskHint.textContent = "正在创建任务…";
+    taskHint.textContent = tr("正在创建任务…");
     taskHint.className = "save-state";
     const options = links.map((url) => ({
-      ...common, url,
+      ...common, url, mirrors, sha256,
       sourceUrl: links.length === 1 && url === pendingUrl ? pendingBrowserSource || undefined : undefined,
       fileName: links.length === 1 ? name || undefined : undefined,
       dir: dir || undefined,
@@ -976,16 +1010,16 @@ async function confirmNewTask(later = false): Promise<void> {
       for (const payload of payloads) {
         try { await create(payload); } catch { failures += 1; }
       }
-      if (failures === payloads.length) throw new Error("批量添加失败，请检查链接和下载设置。");
+      if (failures === payloads.length) throw new Error(tr("批量添加失败，请检查链接和下载设置。"));
       if (addedToQueue.length) inbox.remove(addedToQueue);
       closeNewTask();
-      toast(`已添加 ${payloads.length - failures} 个任务${failures ? `，${failures} 个失败` : ""}`);
+      toast(tr("已添加 {0} 个任务{1}", payloads.length - failures, failures ? tr("，{0} 个失败", failures) : ""));
       return;
     }
     if (addedToQueue.length) inbox.remove(addedToQueue);
     closeNewTask();
-    if (later || startAt) setHint(later ? "已添加到暂停任务，点击继续即可下载。" : "已设置定时下载。");
-    else if (pendingSource !== "manual") setHint("已从外部添加任务。");
+    if (later || startAt) setHint(later ? tr("已添加到暂停任务，点击继续即可下载。") : tr("已设置定时下载。"));
+    else if (pendingSource !== "manual") setHint(tr("已从外部添加任务。"));
   } catch (err) {
     taskHint.textContent = err instanceof Error ? err.message : String(err);
     taskHint.className = "save-state bad";
@@ -997,36 +1031,80 @@ async function confirmNewTask(later = false): Promise<void> {
 
 // ---------- clipboard watch ----------
 
-function renderQueue(settings: Settings): void {
+function downloadQueues(): DownloadQueue[] {
+  return currentSettings?.downloadQueues ?? [DEFAULT_QUEUE];
+}
+
+function queueByID(id: string): DownloadQueue {
+  return downloadQueues().find((queue) => queue.id === id) ?? downloadQueues()[0] ?? DEFAULT_QUEUE;
+}
+
+function queueActionLabel(id: string): string {
+  if (id) return queueByID(id).paused ? tr("恢复此队列派发") : tr("暂停此队列派发");
+  return currentSettings?.queuePaused ? tr("恢复全部派发") : tr("暂停全部派发");
+}
+
+function renderQueueStatus(): void {
   const button = $<HTMLButtonElement>("queue-toggle");
-  button.textContent = settings.queuePaused ? "开始队列" : "暂停队列";
-  button.disabled = false;
-  const window = settings.queueWindow;
-  $("queue-state").textContent = settings.queuePaused ? "新任务停止派发"
-    : window?.start ? `每天 ${window.start}–${window.end} 派发` : "";
+  const id = queueFilter.value;
+  button.textContent = queueActionLabel(id);
+  button.disabled = !currentSettings;
+  const queue = id ? queueByID(id) : undefined;
+  const window = currentSettings?.queueWindow;
+  const parts: string[] = [];
+  if (currentSettings?.queuePaused) parts.push(tr("全局派发已暂停"));
+  if (window?.start) parts.push(tr("全局 {0}–{1}", window.start, window.end));
+  if (queue?.paused) parts.push(tr("此队列已暂停"));
+  if (queue?.window.start) parts.push(tr("队列 {0}–{1}", queue.window.start, queue.window.end));
+  if (queue?.maxConcurrent) parts.push(tr("并发 {0}", queue.maxConcurrent));
+  $("queue-state").textContent = parts.join(" · ");
+}
+
+function renderQueue(): void {
+  const queues = downloadQueues();
+  fillQueueSelect(queueFilter, queues, tr("全部队列"));
+  fillQueueSelect(newQueue, queues);
+  fillQueueSelect($<HTMLSelectElement>("site-queue"), queues);
+  fillQueueSelect(targetQueue, queues);
+  loadQueueEditor(queues);
+  renderQueueStatus();
+  updateStats();
+  const detail = jobs.find(({ id }) => id === detailId);
+  if (detail) renderDetail(detail);
+}
+
+function applyDownloadQueues(settings: Settings): void {
+  currentSettings = currentSettings ? { ...currentSettings, downloadQueues: settings.downloadQueues } : settings;
+  renderQueue();
 }
 
 type QueueAction = "toggle" | "start-queue" | "pause-queue" | "pause-all";
 let queueCommands = Promise.resolve();
 
-function changeQueue(action: QueueAction): Promise<void> {
+function changeQueue(action: QueueAction, id = ""): Promise<void> {
   queueCommands = queueCommands.then(async () => {
     const button = $<HTMLButtonElement>(action === "pause-all" ? "pause-all" : "queue-toggle");
     button.disabled = true;
     try {
       if (action === "pause-all") {
         await api.pauseAll();
-        toast("已暂停进行中和等待中的任务");
+        toast(tr("已暂停进行中和等待中的任务"));
+      } else if (id) {
+        const queue = downloadQueues().find((item) => item.id === id);
+        if (!queue) return;
+        applyDownloadQueues(await api.setDownloadQueuePaused(id, !queue.paused));
+        toast(queue.paused ? tr("此队列已恢复派发") : tr("此队列已暂停派发"));
       } else {
         const paused = action === "toggle" ? !currentSettings?.queuePaused : action === "pause-queue";
-        currentSettings = await api.setQueuePaused(paused);
-        renderQueue(currentSettings);
-        toast(paused ? "队列已暂停派发" : "队列已恢复派发");
+        const settings = await api.setQueuePaused(paused);
+        currentSettings = currentSettings ? { ...currentSettings, queuePaused: settings.queuePaused } : settings;
+        toast(paused ? tr("全局派发已暂停") : tr("全局派发已恢复"));
       }
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error));
     } finally {
-      button.disabled = action !== "pause-all" && !currentSettings;
+      if (action === "pause-all") button.disabled = false;
+      else renderQueueStatus();
     }
   });
   return queueCommands;
@@ -1079,7 +1157,17 @@ async function wireWindowActions(): Promise<void> {
 function wireDownloadTools(): void {
   $("job-search").addEventListener("input", updateStats);
   $("job-category").addEventListener("change", updateStats);
-  $("queue-toggle").addEventListener("click", () => void changeQueue("toggle"));
+  queueFilter.addEventListener("change", () => {
+    selected.clear();
+    renderQueueStatus();
+    updateStats();
+  });
+  $("queue-toggle").addEventListener("click", () => void changeQueue("toggle", queueFilter.value));
+  $("manage-queues").addEventListener("click", () => {
+    setPage("settings");
+    $("settings-tab-behavior").click();
+    $<HTMLSelectElement>("edit-queue").focus();
+  });
   $("pause-all").addEventListener("click", () => void changeQueue("pause-all"));
 
   const input = $<HTMLInputElement>("link-file");
@@ -1088,12 +1176,12 @@ function wireDownloadTools(): void {
     const file = input.files?.[0];
     input.value = "";
     if (!file) return;
-    if (!newTask.hidden) return toast("请先处理当前下载确认窗");
+    if (!newTask.hidden) return toast(tr("请先处理当前下载确认窗"));
     try {
-      if (file.size > 256 * 1024) throw new Error("请导入小于 256 KB 的纯文本链接列表。");
+      if (file.size > 256 * 1024) throw new Error(tr("请导入小于 256 KB 的纯文本链接列表。"));
       const text = await file.text();
-      if (extractUrls(expandLinkTemplates(text)).length === 0) throw new Error("文件里没有可用的下载链接。");
-      if (!newTask.hidden) return toast("请先处理当前下载确认窗");
+      if (extractUrls(expandLinkTemplates(text)).length === 0) throw new Error(tr("文件里没有可用的下载链接。"));
+      if (!newTask.hidden) return toast(tr("请先处理当前下载确认窗"));
       await openNewTask("", "manual");
       urlField.value = text.trim();
       syncTaskMode();
@@ -1107,11 +1195,11 @@ function wireDownloadTools(): void {
 function exportLinks(): void {
   const rows = selected.size ? jobs.filter((job) => selected.has(job.id)) : visibleJobs();
   const links = [...new Set(rows.flatMap((job) => extractUrls(job.magnet || job.url)))];
-  if (!links.length) return toast("当前没有可导出的链接");
+  if (!links.length) return toast(tr("当前没有可导出的链接"));
   const url = URL.createObjectURL(new Blob([links.join("\r\n") + "\r\n"], { type: "text/plain;charset=utf-8" }));
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = "归流链接.txt";
+  anchor.download = tr("归流链接.txt");
   anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -1125,7 +1213,7 @@ function wireClipboardSettings(): void {
   suffixField.value = clipboardSuffixes().join("  ");
   const count = $("clipboard-count");
   function refreshCount(): void {
-    try { count.textContent = `${parseSuffixes(suffixField.value).length} 个后缀`; }
+    try { count.textContent = tr("{0} 个后缀", parseSuffixes(suffixField.value).length); }
     catch { count.textContent = ""; }
   }
   suffixField.addEventListener("input", () => {
@@ -1158,8 +1246,8 @@ async function saveClipboardRules(): Promise<void> {
     saveClipboardPreferences(enabled, suffixes);
     suffixField.value = suffixes.join("  ");
     suffixField.removeAttribute("aria-invalid");
-    $("clipboard-count").textContent = `${suffixes.length} 个后缀`;
-    saveState.textContent = "监听规则已保存";
+    $("clipboard-count").textContent = tr("{0} 个后缀", suffixes.length);
+    saveState.textContent = tr("监听规则已保存");
     saveState.className = "save-state ok";
   } catch (error) {
     saveState.textContent = error instanceof Error ? error.message : String(error);
@@ -1177,8 +1265,8 @@ async function saveClipboardRules(): Promise<void> {
 function showIngestState(port: number, ready: boolean): void {
   const el = $("ingest-state");
   el.textContent = ready
-    ? `浏览器接管：端口 ${port} 已就绪，扩展的链接会直接弹到这里`
-    : `浏览器接管：端口 ${port} 被另一个归流实例占用，本窗口收不到扩展的链接`;
+    ? tr("浏览器接管：端口 {0} 已就绪，扩展的链接会直接弹到这里", port)
+    : tr("浏览器接管：端口 {0} 被另一个归流实例占用，本窗口收不到扩展的链接", port);
   el.dataset.state = ready ? "ok" : "bad";
 }
 
@@ -1194,15 +1282,15 @@ async function loadBrowserSetup(): Promise<void> {
       const button = $<HTMLButtonElement>(`extension-${browser}`);
       const { available, store } = info[browser];
       button.disabled = !available || (!store && !info.folder);
-      button.textContent = !available ? `未检测到 ${browsers[browser]}`
-        : store ? `在 ${browsers[browser]} 商店添加` : `打开 ${browsers[browser]} 扩展页`;
+      button.textContent = !available ? tr("未检测到 {0}", browsers[browser])
+        : store ? tr("在 {0} 商店添加", browsers[browser]) : tr("打开 {0} 扩展页", browsers[browser]);
     }
     $<HTMLInputElement>("extension-folder").value = info.folder ?? "";
     $("bundled-extension").hidden = !info.folder;
-    note.textContent = info.chrome.store || info.edge.store ? "打开商店后，在浏览器中确认添加。"
-      : info.folder ? "本地扩展首次加载需要在浏览器中确认。" : "找不到随附的扩展文件，请重新安装归流。";
+    note.textContent = info.chrome.store || info.edge.store ? tr("打开商店后，在浏览器中确认添加。")
+      : info.folder ? tr("本地扩展首次加载需要在浏览器中确认。") : tr("找不到随附的扩展文件，请重新安装归流。");
   } catch {
-    note.textContent = "请在 Windows 版归流中打开扩展安装指引。";
+    note.textContent = tr("请在 Windows 版归流中打开扩展安装指引。");
   }
 }
 
@@ -1215,7 +1303,7 @@ function wireBrowserSetup(): void {
   }
   $("copy-extension-folder").addEventListener("click", () => {
     const path = $<HTMLInputElement>("extension-folder").value;
-    if (path) void copyText(path, "已复制扩展目录");
+    if (path) void copyText(path, tr("已复制扩展目录"));
   });
 }
 
@@ -1247,7 +1335,7 @@ function editableTrackers(job: JobView): boolean {
 function mergeTrackerSource(field: HTMLTextAreaElement, imported: string[]): number {
   const existing = trackerLines(field.value);
   const merged = [...new Set([...existing, ...imported])];
-  if (merged.length > 128) throw new Error("合并后超过 128 个地址，请先精简现有列表。");
+  if (merged.length > 128) throw new Error(tr("合并后超过 128 个地址，请先精简现有列表。"));
   field.value = merged.join("\n");
   return merged.length - existing.length;
 }
@@ -1258,8 +1346,8 @@ async function refreshBTNetwork(): Promise<void> {
     const info = await api.getBTNetwork();
     state.dataset.state = info.port ? "ok" : "";
     state.textContent = info.port
-      ? `监听 ${info.port}${info.fallbackPort ? "（临时端口）" : ""} · IPv6 ${info.ipv6 ? "已监听" : "未监听"} · DHT ${info.dhtNodes} 个已知节点`
-      : "启动 BT 任务后可查看实际监听端口和 DHT 节点数。";
+      ? tr("监听 {0}{1} · IPv6 {2} · DHT {3} 个已知节点", info.port, info.fallbackPort ? tr("（临时端口）") : "", info.ipv6 ? tr("已监听") : tr("未监听"), info.dhtNodes)
+      : tr("启动 BT 任务后可查看实际监听端口和 DHT 节点数。");
   } catch (error) {
     state.dataset.state = "bad";
     state.textContent = error instanceof Error ? error.message : String(error);
@@ -1269,11 +1357,11 @@ async function refreshBTNetwork(): Promise<void> {
 async function refreshMediaTools(): Promise<void> {
   try {
     const tools = await api.mediaTools();
-    $("media-ytdlp").textContent = tools.ytDlp || "未检测到";
-    $("media-ffmpeg").textContent = tools.ffmpeg || "未检测到";
-    $("media-js").textContent = tools.jsRuntime || "未检测到";
+    $("media-ytdlp").textContent = tools.ytDlp || tr("未检测到");
+    $("media-ffmpeg").textContent = tools.ffmpeg || tr("未检测到");
+    $("media-js").textContent = tools.jsRuntime || tr("未检测到");
   } catch {
-    for (const id of ["media-ytdlp", "media-ffmpeg", "media-js"]) $(id).textContent = "检测失败";
+    for (const id of ["media-ytdlp", "media-ffmpeg", "media-js"]) $(id).textContent = tr("检测失败");
   }
 }
 
@@ -1290,10 +1378,10 @@ function wireTrackerImport(): void {
   for (const button of buttons) button.addEventListener("click", async () => {
     const source = button.dataset.trackerSource as TrackerSource;
     for (const item of buttons) item.disabled = true;
-    status.textContent = "正在获取公开 Tracker 列表…";
+    status.textContent = tr("正在获取公开 Tracker 列表…");
     try {
       const count = mergeTrackerSource(globalTrackers, await api.getTrackers(source));
-      status.textContent = `已合并 ${count} 个新地址，点击保存设置后生效。`;
+      status.textContent = tr("已合并 {0} 个新地址，点击保存设置后生效。", count);
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : String(error);
     } finally {
@@ -1309,7 +1397,7 @@ async function loadSettings(): Promise<void> {
     presets.load(s.downloadPresets ?? []);
     globalTrackers.value = s.torrentTrackers?.join("\n") ?? "";
     renderBTPreferences(s);
-    renderQueue(s);
+    renderQueue();
     $<HTMLInputElement>("set-dir").value = s.downloadDir;
     $<HTMLInputElement>("set-connections").value = String(s.connections);
     $<HTMLInputElement>("set-concurrent").value = String(s.maxConcurrent);
@@ -1334,7 +1422,7 @@ async function loadSettings(): Promise<void> {
     $<HTMLSelectElement>("set-after-done").value = s.afterAllDone;
     renderSites(s.siteLimits ?? []);
   } catch (err) {
-    saveState.textContent = "读取设置失败";
+    saveState.textContent = tr("读取设置失败");
     saveState.className = "save-state bad";
     console.error(err);
   }
@@ -1347,7 +1435,7 @@ async function pickDirInto(input: HTMLInputElement): Promise<boolean> {
     const picked = await open({
       directory: true,
       multiple: false,
-      title: "选择下载目录",
+      title: tr("选择下载目录"),
       defaultPath: input.value.trim() || undefined,
     });
     if (typeof picked === "string" && picked) {
@@ -1356,7 +1444,7 @@ async function pickDirInto(input: HTMLInputElement): Promise<boolean> {
     }
     return false;
   } catch {
-    setHint("浏览器调试模式下无法打开目录选择器，请手动填写路径", true);
+    setHint(tr("浏览器调试模式下无法打开目录选择器，请手动填写路径"), true);
     return false;
   }
 }
@@ -1395,7 +1483,7 @@ async function saveSettings(): Promise<void> {
     globalTrackers.value = saved.torrentTrackers?.join("\n") ?? "";
     renderBTPreferences(saved);
     localStorage.setItem(soundKey, $<HTMLInputElement>("set-event-sounds").checked ? "1" : "0");
-    renderQueue(saved);
+    renderQueue();
     $<HTMLInputElement>("set-connections").value = String(saved.connections);
     $<HTMLInputElement>("set-concurrent").value = String(saved.maxConcurrent);
     $<HTMLInputElement>("set-speed-limit").value = String(saved.speedLimitKBps);
@@ -1405,13 +1493,13 @@ async function saveSettings(): Promise<void> {
         await invoke("set_autostart", { enabled: desiredAutostart });
         autostartEnabled = desiredAutostart;
       } catch {
-        throw new Error("其他设置已保存，无法修改 Windows 开机自启。");
+        throw new Error(tr("其他设置已保存，无法修改 Windows 开机自启。"));
       }
     }
-    saveState.textContent = "已保存";
+    saveState.textContent = tr("已保存");
     saveState.className = "save-state ok";
   } catch (err) {
-    saveState.textContent = err instanceof Error ? err.message : "保存失败";
+    saveState.textContent = err instanceof Error ? err.message : tr("保存失败");
     saveState.className = "save-state bad";
   }
 }
@@ -1430,11 +1518,11 @@ function renderSites(limits: SiteLimit[]): void {
     host.textContent = limit.host;
     const kbps = document.createElement("span");
     kbps.className = "site-kbps";
-    kbps.textContent = [limit.kbps > 0 ? `${limit.kbps} KB/s` : "", limit.connections ? `${limit.connections} 路` : ""].filter(Boolean).join(" · ") || "不限";
+    kbps.textContent = [limit.kbps > 0 ? `${limit.kbps} KB/s` : "", limit.connections ? tr("{0} 路", limit.connections) : ""].filter(Boolean).join(" · ") || tr("不限");
     const del = document.createElement("button");
     del.type = "button";
     del.className = "site-remove";
-    del.title = "删除这条站点规则";
+    del.title = tr("删除这条站点规则");
     del.dataset.host = limit.host;
     del.textContent = "×";
     row.append(host, kbps, del);
@@ -1456,11 +1544,11 @@ function wireSites(): void {
     const kbps = Number(kbpsInput.value);
     const connections = Number(connectionsInput.value);
     if (!host) {
-      setHint("先填要点名的域名，比如 example.com", true);
+      setHint(tr("先填要点名的域名，比如 example.com"), true);
       return;
     }
     if (!Number.isSafeInteger(kbps) || kbps < 0 || !Number.isSafeInteger(connections) || connections < 0 || connections > 32 || (!kbps && !connections)) {
-      setHint("请填写限速或 1–32 的连接数上限。", true);
+      setHint(tr("请填写限速或 1–32 的连接数上限。"), true);
       return;
     }
     renderSites([...siteLimits.filter((l) => l.host !== host), { host, kbps, connections }]);
@@ -1475,13 +1563,14 @@ function wireSites(): void {
 function stamp(v?: string): string {
   if (!v) return "—";
   const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? v : d.toLocaleString();
+  return Number.isNaN(d.getTime()) ? v : d.toLocaleString(language);
 }
 
 function openDetail(id: string): void {
   const job = jobs.find((j) => j.id === id);
   if (!job) return;
   detailId = id;
+  targetQueue.dataset.currentQueue = "";
   fileRecovery.reset();
   detailSelectionId = "";
   jobTrackers.value = job.trackers?.join("\n") ?? "";
@@ -1510,46 +1599,63 @@ function renderDetail(job: JobView): void {
   const diagnosis = job.diagnosis ? DIAGNOSIS[job.diagnosis] : undefined;
   if (statusTextEl) statusTextEl.textContent = diagnosis?.[0] ?? STATUS_TEXT[job.status];
   fileRecovery.render(job);
+  const queue = queueByID(job.queueId);
+  const canMove = job.status !== "downloading" && job.status !== "canceled" && job.diagnosis !== "probing";
+  $("move-job-queue").hidden = downloadQueues().length < 2 || !canMove;
+  if (targetQueue.dataset.currentQueue !== queue.id) {
+    targetQueue.dataset.currentQueue = queue.id;
+    targetQueue.value = queue.id;
+  }
+  syncMoveQueueButton();
 
   const rows: Array<[string, string]> = [
-    ["来源地址", job.url],
-    ["最终地址", job.finalUrl || job.url],
-    ["保存位置", job.path || job.dir],
-    ["大小", job.totalSize > 0 ? formatBytes(job.totalSize) : "未知"],
-    ["已下载", formatBytes(job.downloaded)],
+    [tr("来源地址"), job.url],
+    [tr("最终地址"), job.finalUrl || job.url],
+    [tr("保存位置"), job.path || job.dir],
+    [tr("大小"), job.totalSize > 0 ? formatBytes(job.totalSize) : tr("未知")],
+    [tr("已下载"), formatBytes(job.downloaded)],
   ];
   if (job.kind === "http") {
-    rows.push(["连接数", job.connections > 0 ? `${job.connections}${job.supportsRange ? "" : "（单流）"}` : "—"]);
+    rows.push([tr("连接数"), job.connections > 0 ? `${job.connections}${job.supportsRange ? "" : tr("（单流）")}` : "—"]);
   }
   rows.push(
-    ["优先级", job.priority === "high" ? "高" : job.priority === "low" ? "低" : "普通"],
-    ["内容类型", job.contentType || "—"],
-    ["创建时间", stamp(job.createdAt)],
-    ["完成时间", stamp(job.completedAt)],
+    [tr("下载队列"), queueName(queue)],
+    [tr("优先级"), job.priority === "high" ? tr("高") : job.priority === "low" ? tr("低") : tr("普通")],
+    [tr("内容类型"), job.contentType || "—"],
+    [tr("创建时间"), stamp(job.createdAt)],
+    [tr("完成时间"), stamp(job.completedAt)],
   );
-  if (job.error) rows.push(["错误", job.error]);
-  if (diagnosis) rows.push(["当前判断", diagnosis[1]]);
-  if (job.archiveEntry) rows.push(["ZIP 条目", job.archiveEntry]);
-  if (job.fingerprint) rows.push(["文件指纹", job.fingerprint]);
+  if (job.error) rows.push([tr("错误"), trMessage(job.error)]);
+  if (diagnosis) rows.push([tr("当前判断"), diagnosis[1]]);
+  if (job.site) rows.push([tr("镜像文件"), String(job.site.files)], [tr("跳过资源"), String(job.site.skipped)]);
+  if (job.mirrors?.length) rows.push([tr("备用镜像"), job.mirrors.join("\n")]);
+  if (job.expectedSha256) rows.push([tr("预期 SHA-256"), job.expectedSha256]);
+  const seeding = job.kind === "torrent" && job.status === "completed";
+  $("seed-controls").hidden = !seeding;
+  $("toggle-seeding").textContent = job.seed?.enabled ? tr("停止做种") : tr("开始做种");
+  $("seed-status").textContent = (job.seed?.error && trMessage(job.seed.error)) || (job.seed?.active ? tr("正在做种 · 已上传 {0}", formatBytes(job.seed.uploaded))
+    : job.seed?.enabled ? tr("正在检查做种文件…") : tr("做种已关闭"));
+  if (job.archiveEntry) rows.push([tr("ZIP 条目"), job.archiveEntry]);
+  if (job.fingerprint) rows.push([tr("文件指纹"), job.fingerprint]);
   if (job.checksum) rows.push(["SHA-256", {
-    checking: "正在校验", verified: "校验通过", missing: "未找到可用的校验文件", mismatch: "校验不匹配", error: "无法完成校验",
+    checking: tr("正在校验"), verified: tr("校验通过"), missing: tr("未找到可用的校验文件"), mismatch: tr("校验不匹配"), error: tr("无法完成校验"),
   }[job.checksum]]);
-  if (job.startAt) rows.push(["计划开始", stamp(job.startAt)]);
-  $("refresh-job-url").hidden = !!job.completedAt || job.kind !== "http" || (job.status !== "paused" && job.status !== "error");
+  if (job.startAt) rows.push([tr("计划开始"), stamp(job.startAt)]);
+  $("refresh-job-url").hidden = !!job.completedAt || !!job.mirrors?.length || job.kind !== "http" || (job.status !== "paused" && job.status !== "error");
   $("edit-job-trackers").hidden = !editableTrackers(job);
   $("torrent-selection").hidden = !job.bt?.awaitingFiles;
   if (job.bt?.awaitingFiles && detailSelectionId !== job.id) void loadTorrentSelection(job.id);
   $("job-public-magnet-row").hidden = !job.magnet || !!job.bt?.metadataReady;
   if (job.kind === "torrent") {
-    rows.splice(5, 0, ["对等连接", job.peers > 0 ? `${job.peers} 个` : "尚未连上"]);
-    if (job.bt?.awaitingFiles) rows.push(["BT 阶段", "等待选择文件"]);
+    rows.splice(5, 0, [tr("对等连接"), job.peers > 0 ? tr("{0} 个", job.peers) : tr("尚未连上")]);
+    if (job.bt?.awaitingFiles) rows.push([tr("BT 阶段"), tr("等待选择文件")]);
     if (job.bt && job.status === "downloading") {
-      rows.push(["BT 阶段", job.bt.metadataReady ? "传输文件" : "获取种子元数据"],
-        ["已知节点 / 做种者", `${job.bt.knownPeers} / ${job.bt.seeders}`],
-        ["当前 Tracker", `${job.bt.trackerCount} 个${job.bt.bootstrapActive ? " · 正在辅助获取元数据" : ""}`]);
+      rows.push([tr("BT 阶段"), job.bt.metadataReady ? tr("传输文件") : tr("获取种子元数据")],
+        [tr("已知节点 / 做种者"), `${job.bt.knownPeers} / ${job.bt.seeders}`],
+        [tr("当前 Tracker"), tr("{0} 个{1}", job.bt.trackerCount, job.bt.bootstrapActive ? tr(" · 正在辅助获取元数据") : "")]);
     }
-    if (job.infoHash) rows.push(["种子哈希", job.infoHash]);
-    if (job.magnet) rows.push(["磁力链接", job.magnet]);
+    if (job.infoHash) rows.push([tr("种子哈希"), job.infoHash]);
+    if (job.magnet) rows.push([tr("磁力链接"), job.magnet]);
   }
 
   const grid = $("detail-grid");
@@ -1563,13 +1669,13 @@ function renderDetail(job: JobView): void {
   }
 
   const segs = job.segments ?? [];
-  const torrent = job.kind !== "http";
+  const torrent = job.kind !== "http" && job.kind !== "ftp";
   // Torrents are split into pieces by the protocol, not into our segments;
   // showing a segment table would be an empty shell for them.
   $("detail-seg-head").hidden = torrent;
   $("detail-seg-summary").hidden = torrent;
   $("detail-seg-summary").textContent =
-    segs.length > 0 ? `${segs.length} 段` : "尚未探测";
+    segs.length > 0 ? tr("{0} 段", segs.length) : tr("尚未探测");
   const list = $("detail-segments");
   list.hidden = torrent;
   list.innerHTML = "";
@@ -1601,7 +1707,7 @@ async function loadTorrentSelection(id: string): Promise<void> {
   const status = $("torrent-selection-state");
   button.disabled = true;
   jobFilePicker.setFiles([]);
-  status.textContent = "正在加载种子文件清单…";
+  status.textContent = tr("正在加载种子文件清单…");
   try {
     const files = await api.torrentFiles(id);
     if (detailId !== id || detailSelectionId !== id) return;
@@ -1614,7 +1720,42 @@ async function loadTorrentSelection(id: string): Promise<void> {
   }
 }
 
+function syncMoveQueueButton(): void {
+  moveQueueButton.disabled = !!movingJobID || !targetQueue.value || targetQueue.value === targetQueue.dataset.currentQueue;
+}
+
 function wireDetail(): void {
+  const seedButton = $<HTMLButtonElement>("toggle-seeding");
+  seedButton.addEventListener("click", async () => {
+    const current = jobs.find(({ id }) => id === detailId);
+    if (!current || seedButton.disabled) return;
+    seedButton.disabled = true;
+    try {
+      await api.setSeeding(current.id, !current.seed?.enabled);
+      applyJobs(await api.listJobs());
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error));
+    } finally {
+      seedButton.disabled = false;
+    }
+  });
+  targetQueue.addEventListener("change", syncMoveQueueButton);
+  $("move-job-queue").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (moveQueueButton.disabled || !detailId) return;
+    movingJobID = detailId;
+    syncMoveQueueButton();
+    try {
+      await api.moveToQueue(movingJobID, targetQueue.value);
+      applyJobs(await api.listJobs());
+      toast(tr("已移动任务"));
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error));
+    } finally {
+      movingJobID = "";
+      syncMoveQueueButton();
+    }
+  });
   $("torrent-selection").addEventListener("submit", async (event) => {
     event.preventDefault();
     const id = detailId;
@@ -1622,7 +1763,7 @@ function wireDetail(): void {
     const status = $("torrent-selection-state");
     const button = $<HTMLButtonElement>("confirm-torrent-selection");
     if (!id || button.disabled) return;
-    if (!indices.length) { status.textContent = "请至少选择一个文件。"; return; }
+    if (!indices.length) { status.textContent = tr("请至少选择一个文件。"); return; }
     button.disabled = true;
     try {
       const job = await api.selectTorrentFiles(id, indices);
@@ -1639,12 +1780,12 @@ function wireDetail(): void {
     const id = detailId;
     const status = $("job-trackers-status");
     importTrackers.disabled = true;
-    status.textContent = "正在获取精选列表…";
+    status.textContent = tr("正在获取精选列表…");
     try {
       const addresses = await api.getTrackers("ngosang");
       if (detailId === id) {
         const count = mergeTrackerSource(jobTrackers, addresses);
-        status.textContent = `已合并 ${count} 个新地址，点击保存 Tracker 后生效。`;
+        status.textContent = tr("已合并 {0} 个新地址，点击保存 Tracker 后生效。", count);
       }
     } catch (error) {
       if (detailId === id) status.textContent = error instanceof Error ? error.message : String(error);
@@ -1663,7 +1804,7 @@ function wireDetail(): void {
       const job = await api.setTrackers(id, trackerLines(jobTrackers.value), jobPublicMagnet.checked);
       if (detailId === id) {
         jobTrackers.value = job.trackers?.join("\n") ?? "";
-        status.textContent = job.bt?.bootstrapActive ? "已启用补充 Tracker，正在查找种子元数据。" : "已保存补充 Tracker。";
+        status.textContent = job.bt?.bootstrapActive ? tr("已启用补充 Tracker，正在查找种子元数据。") : tr("已保存补充 Tracker。");
       }
     } catch (error) {
       if (detailId === id) status.textContent = error instanceof Error ? error.message : String(error);
@@ -1679,12 +1820,12 @@ function wireDetail(): void {
     const status = $("replacement-status");
     if (!id || button.disabled) return;
     button.disabled = true;
-    status.textContent = "正在验证文件…";
+    status.textContent = tr("正在验证文件…");
     try {
       await api.replaceUrl(id, input.value.trim());
       if (detailId === id) {
         input.value = "";
-        status.textContent = "地址已更新。点击任务的「继续」恢复下载。";
+        status.textContent = tr("地址已更新。点击任务的「继续」恢复下载。");
       }
     } catch (error) {
       if (detailId === id) status.textContent = error instanceof Error ? error.message : String(error);
@@ -1721,13 +1862,17 @@ function extractUrls(text: string): string[] {
     }
     try {
       const url = new URL(trimmed);
-      if (url.protocol === "http:" || url.protocol === "https:") out.push(url.href);
+      if (["http:", "https:", "ftp:", "ftps:"].includes(url.protocol) && !url.username && !url.password) out.push(url.href);
     } catch {
       // A pasted line that is not a URL is skipped rather than failing the
       // whole batch.
     }
   }
   return out;
+}
+
+function isFTP(link: string): boolean {
+  return /^ftps?:\/\//i.test(link);
 }
 
 function isMagnet(link: string): boolean {
@@ -1740,14 +1885,14 @@ async function pasteFromClipboard(): Promise<void> {
     const text = await navigator.clipboard.readText();
     const links = extractUrls(text);
     if (links.length === 0) {
-      setHint("剪贴板里没有可用的直链。", true);
+      setHint(tr("剪贴板里没有可用的直链。"), true);
       return;
     }
     urlField.value = links.length > 1 ? text.trim() : links[0] ?? "";
     urlField.focus();
     syncTaskMode();
   } catch {
-    setHint("读取剪贴板被拒绝了，手动粘贴吧。", true);
+    setHint(tr("读取剪贴板被拒绝了，手动粘贴吧。"), true);
   }
 }
 
@@ -1769,7 +1914,7 @@ function wireDropTarget(): void {
     const raw = dt.getData("text/uri-list") || dt.getData("text/plain");
     const url = extractUrl(raw);
     if (!url) {
-      setHint("拖进来的不是下载直链。", true);
+      setHint(tr("拖进来的不是下载直链。"), true);
       return;
     }
     void openNewTask(url, "manual");
@@ -1781,8 +1926,8 @@ function wireDropTarget(): void {
 // ---------- power bar ----------
 
 const POWER_VERB: Record<Exclude<PowerState["action"], "">, string> = {
-  shutdown: "关机",
-  sleep: "睡眠",
+  shutdown: tr("关机"),
+  sleep: tr("睡眠"),
 };
 
 function updatePower(state: PowerState): void {
@@ -1792,14 +1937,14 @@ function updatePower(state: PowerState): void {
     return;
   }
   bar.hidden = false;
-  $("power-text").textContent = `全部任务已完成，${state.seconds} 秒后${POWER_VERB[state.action]}`;
+  $("power-text").textContent = tr("全部任务已完成，{0} 秒后{1}", state.seconds, POWER_VERB[state.action]);
 }
 
 function wirePower(): void {
   $("power-cancel").addEventListener("click", async () => {
     try {
       await api.cancelPower();
-      toast("已取消");
+      toast(tr("已取消"));
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
     }
@@ -1852,15 +1997,21 @@ function wireReorder(): void {
     ev.preventDefault();
     const rect = row.getBoundingClientRect();
     const after = ev.clientY > rect.top + rect.height / 2;
-    row.insertAdjacentElement(after ? "afterend" : "beforebegin", dragged);
+    const id = dragged.dataset.id ?? "";
+    dragged.classList.remove("is-dragging");
     clearMarks();
     dragged = null;
-    const order = Array.from(jobListEl.querySelectorAll<HTMLElement>(".job"))
-      .map((el) => el.dataset.id ?? "")
-      .filter(Boolean);
+    const shown = visibleJobs().map((job) => job.id);
+    const visible = new Set(shown);
+    const reordered = shown.filter((item) => item !== id);
+    const target = reordered.indexOf(row.dataset.id ?? "");
+    if (!visible.has(id) || target < 0) return;
+    reordered.splice(target + Number(after), 0, id);
+    let index = 0;
+    const order = jobs.map((job) => visible.has(job.id) ? reordered[index++]! : job.id);
     try {
       applyJobs(await api.setOrder(order));
-      toast("顺序已保存");
+      toast(tr("顺序已保存"));
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
     }
@@ -1878,6 +2029,16 @@ async function resolveEngine(): Promise<EngineInfo> {
 }
 
 async function boot(): Promise<void> {
+  const returnToLanguage = wireLanguage();
+  loadQueueEditor = wireQueueEditor(applyDownloadQueues);
+  loadSiteLogins = wireSiteLogins();
+  wireSiteCapture(pickDirInto);
+  const checkOnStartup = wireUpdates(toast);
+  wireNotifications(toast, async (id) => {
+    setPage("downloads");
+    applyJobs(await api.listJobs());
+    openDetail(id);
+  });
   presets = wirePresets();
   downloadWorkbench = wireDownloadWorkbench(
     () => selected.size ? jobs.filter((job) => selected.has(job.id)) : visibleJobs(),
@@ -1934,7 +2095,7 @@ async function boot(): Promise<void> {
   startTaskButton.addEventListener("click", () => void confirmNewTask());
   laterTaskButton.addEventListener("click", () => void confirmNewTask(true));
   startAtInput.addEventListener("input", () => {
-    startTaskButton.textContent = startAtInput.value ? "设为定时下载" : "开始下载";
+    startTaskButton.textContent = startAtInput.value ? tr("设为定时下载") : tr("开始下载");
   });
   $("close-new-task").addEventListener("click", dismissNewTask);
   $("cancel-new-task").addEventListener("click", dismissNewTask);
@@ -1963,16 +2124,22 @@ async function boot(): Promise<void> {
     const version = `v${health.version}`;
     $("about-version").textContent = version;
     $("stat-engine").textContent = version;
-    statVersion.textContent = `归流 ${version}`;
+    statVersion.textContent = tr("归流 {0}", version);
     showIngestState(health.ingestPort, health.ingestReady);
     // Settings need the engine URL, so they load only after setEngine above.
     await loadSettings();
+    if (returnToLanguage) {
+      setPage("settings");
+      $("settings-tab-about").click();
+      $("app-language").focus();
+    }
     downloadWorkbench.start();
+    checkOnStartup();
   } catch (err) {
-    engineState.textContent = "引擎未连接";
+    engineState.textContent = tr("引擎未连接");
     engineState.classList.add("failed");
-    setHint(`无法连接下载引擎：${err instanceof Error ? err.message : String(err)}`, true);
-    $("ingest-state").textContent = "下载引擎未连接。";
+    setHint(tr("无法连接下载引擎：{0}", err instanceof Error ? err.message : String(err)), true);
+    $("ingest-state").textContent = tr("下载引擎未连接。");
     return;
   } finally {
     void wireWindowActions().catch((error: unknown) => toast(error instanceof Error ? error.message : String(error)));
@@ -1986,7 +2153,7 @@ async function boot(): Promise<void> {
   unsubscribe = subscribeJobs(
     applyJobs,
     () => {
-      engineState.textContent = "事件流断开，重连中…";
+      engineState.textContent = tr("事件流断开，重连中…");
       engineState.classList.remove("ready");
       liveSpeed = 0;
       renderSpeedHistory();

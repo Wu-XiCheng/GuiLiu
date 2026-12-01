@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import type { TorrentFile } from "./types";
 import { formatBytes } from "./ui";
 
@@ -14,12 +15,12 @@ export class TorrentPicker {
     this.count.className = "field-note";
     this.count.setAttribute("role", "status");
     this.filter.type = "search";
-    this.filter.placeholder = "搜索种子内的文件";
+    this.filter.placeholder = tr("搜索种子内的文件");
     this.filter.setAttribute("aria-label", this.filter.placeholder);
     this.filter.addEventListener("input", () => { this.shown = 150; this.render(); });
     const tools = document.createElement("div");
     tools.className = "torrent-file-tools";
-    for (const [caption, add] of [["全选", true], ["清空", false]] as const) {
+    for (const [caption, add] of [[tr("全选"), true], [tr("清空"), false]] as const) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "text-btn";
@@ -51,7 +52,7 @@ export class TorrentPicker {
 
   private updateCount(): void {
     const size = this.files.reduce((bytes, file) => bytes + (this.checked.has(file.index) ? file.size : 0), 0);
-    this.count.textContent = `已选 ${this.checked.size} / ${this.files.length} · ${formatBytes(size)}`;
+    this.count.textContent = tr("已选 {0} / {1} · {2}", this.checked.size, this.files.length, formatBytes(size));
   }
 
   private render(): void {
@@ -79,11 +80,11 @@ export class TorrentPicker {
       const more = document.createElement("button");
       more.type = "button";
       more.className = "text-btn";
-      more.textContent = "显示更多文件";
+      more.textContent = tr("显示更多文件");
       more.addEventListener("click", () => { this.shown += 150; this.render(); });
       this.list.append(more);
     }
-    if (!matches.length && query) this.list.textContent = "没有匹配的文件";
+    if (!matches.length && query) this.list.textContent = tr("没有匹配的文件");
     this.updateCount();
   }
 }

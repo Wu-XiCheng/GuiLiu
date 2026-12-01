@@ -1,3 +1,4 @@
+import { language, tr } from "./i18n";
 import type { JobView } from "./types";
 
 const storageKey = "guiliu.downloadInbox";
@@ -79,17 +80,17 @@ export function wireInbox(
   let lastJobs = "";
 
   function syncActions(): void {
-    batch.textContent = selected.size ? `添加所选（${selected.size}）` : "添加所选";
+    batch.textContent = selected.size ? tr("添加所选（{0}）", selected.size) : tr("添加所选");
     batch.disabled = selected.size === 0;
     selectAll.disabled = entries.length === 0;
-    selectAll.textContent = selected.size === entries.length && entries.length ? "取消全选" : "全选";
+    selectAll.textContent = selected.size === entries.length && entries.length ? tr("取消全选") : tr("全选");
   }
 
   function render(): void {
     const snapshots = jobs();
     badge.textContent = String(entries.length);
     badge.hidden = entries.length === 0;
-    summary.textContent = entries.length ? `${entries.length} 条链接` : "";
+    summary.textContent = entries.length ? tr("{0} 条链接", entries.length) : "";
     empty.hidden = entries.length > 0;
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.inboxAction : undefined;
     const fragment = document.createDocumentFragment();
@@ -101,7 +102,7 @@ export function wireInbox(
       const check = document.createElement("input");
       check.type = "checkbox";
       check.checked = selected.has(key);
-      check.setAttribute("aria-label", `选择 ${completed?.fileName || entry.url}`);
+      check.setAttribute("aria-label", tr("选择 {0}", completed?.fileName || entry.url));
       check.addEventListener("change", () => {
         if (check.checked) selected.add(key);
         else selected.delete(key);
@@ -109,10 +110,10 @@ export function wireInbox(
       });
       const info = document.createElement("div");
       const title = document.createElement("strong");
-      title.textContent = completed ? completed.fileName || "已下载的文件" : entry.url;
+      title.textContent = completed ? completed.fileName || tr("已下载的文件") : entry.url;
       title.title = entry.url;
       const details = document.createElement("span");
-      details.textContent = completed ? "已有下载记录" : new Date(entry.addedAt).toLocaleString();
+      details.textContent = completed ? tr("已有下载记录") : new Date(entry.addedAt).toLocaleString(language);
       info.append(title, details);
       const controls = document.createElement("div");
       controls.className = "inbox-actions";
@@ -125,9 +126,9 @@ export function wireInbox(
         button.addEventListener("click", run);
         controls.append(button);
       }
-      if (completed) action("打开文件", "open", () => void openFile(completed.id));
-      action(completed ? "重新下载" : "新建任务", "compose", () => compose([entry.url]));
-      action("移除", "remove", () => remove([entry.url]));
+      if (completed) action(tr("打开文件"), "open", () => void openFile(completed.id));
+      action(completed ? tr("重新下载") : tr("新建任务"), "compose", () => compose([entry.url]));
+      action(tr("移除"), "remove", () => remove([entry.url]));
       row.append(check, info, controls);
       fragment.append(row);
     }

@@ -51,7 +51,7 @@ type fileRecord struct {
 func (j *Job) fileRecord() (fileRecord, error) {
 	j.mu.RLock()
 	defer j.mu.RUnlock()
-	if j.kind == KindTorrent || j.completedAt == nil || j.path == "" || j.totalSize < 0 ||
+	if (j.kind == KindTorrent || j.kind == KindSite) || j.completedAt == nil || j.path == "" || j.totalSize < 0 ||
 		(j.status != StatusCompleted && j.status != StatusError) {
 		return fileRecord{}, errors.New("只有已完成的单文件记录可以找回")
 	}

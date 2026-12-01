@@ -36,6 +36,7 @@ type Settings struct {
 	AfterAllDone    string           `json:"afterAllDone"`
 	QueuePaused     bool             `json:"queuePaused"`
 	QueueWindow     QueueWindow      `json:"queueWindow"`
+	DownloadQueues  []DownloadQueue  `json:"downloadQueues"`
 	TorrentTrackers []string         `json:"torrentTrackers,omitempty"`
 	BTNetwork       *BTNetwork       `json:"btNetwork,omitempty"`
 	Remote          RemoteSettings   `json:"remote"`
@@ -120,6 +121,7 @@ func Defaults() Settings {
 		CategoriesEnabled: false,
 		CategoryDirs:      defaultCategoryDirs(),
 		AfterAllDone:      "",
+		DownloadQueues:    []DownloadQueue{defaultDownloadQueue()},
 		Remote:            RemoteSettings{Port: DefaultRemotePort},
 		BTNetwork:         newBTNetwork(),
 	}
@@ -172,11 +174,21 @@ func (s *Store) DataDir() string { return filepath.Dir(s.path) }
 
 // Update applies fn to a copy, sanitizes it, persists it, then swaps it in.
 func (s *Store) Update(fn func(*Settings)) (Settings, error) {
+	return s.UpdateChecked(func(next *Settings) error {
+		fn(next)
+		return nil
+	})
+}
+
+// UpdateChecked validates against the latest settings before attempting a write.
+func (s *Store) UpdateChecked(fn func(*Settings) error) (Settings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous := s.cur
 	next := clone(previous)
-	fn(&next)
+	if err := fn(&next); err != nil {
+		return Settings{}, err
+	}
 	s.cur = clone(next)
 	s.sanitize()
 	if err := s.saveLocked(); err != nil {
@@ -189,6 +201,7 @@ func (s *Store) Update(fn func(*Settings)) (Settings, error) {
 func clone(settings Settings) Settings {
 	settings.CategoryDirs = maps.Clone(settings.CategoryDirs)
 	settings.SiteLimits = append([]SiteLimit(nil), settings.SiteLimits...)
+	settings.DownloadQueues = append([]DownloadQueue(nil), settings.DownloadQueues...)
 	settings.TorrentTrackers = append([]string(nil), settings.TorrentTrackers...)
 	settings.DownloadPresets = append([]DownloadPreset(nil), settings.DownloadPresets...)
 	if settings.BTNetwork != nil {
@@ -224,6 +237,7 @@ func (s *Store) sanitize() {
 	}
 	s.cur.TorrentTrackers, _ = Trackers(s.cur.TorrentTrackers)
 	s.cur.DownloadPresets, _ = ValidatePresets(s.cur.DownloadPresets)
+	s.cur.DownloadQueues = sanitizeQueues(s.cur.DownloadQueues)
 	if s.cur.DownloadDir == "" {
 		s.cur.DownloadDir = Defaults().DownloadDir
 	}
