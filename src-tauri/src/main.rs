@@ -93,6 +93,24 @@ fn copy_task_text(window: tauri::WebviewWindow, value: String) -> Result<(), Str
 
 #[cfg(windows)]
 #[tauri::command]
+async fn paste_task_text() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut result = clipboard::read_clipboard_text();
+        for _ in 0..4 {
+            if result.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            result = clipboard::read_clipboard_text();
+        }
+        result.map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[cfg(windows)]
+#[tauri::command]
 fn get_autostart() -> Result<bool, String> {
     autostart::enabled().map_err(|err| err.to_string())
 }
@@ -495,6 +513,8 @@ fn main() {
             set_clipboard_watch,
             #[cfg(windows)]
             copy_task_text,
+            #[cfg(windows)]
+            paste_task_text,
             play_download_sound,
             notify_download,
             open_official_releases,

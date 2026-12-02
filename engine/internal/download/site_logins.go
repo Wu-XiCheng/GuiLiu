@@ -7,13 +7,25 @@ import (
 )
 
 type loginTransport struct {
-	base   http.RoundTripper
-	logins *config.SiteLogins
+	base     http.RoundTripper
+	logins   *config.SiteLogins
+	settings *config.Store
 }
 
 func (t loginTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if entry, ok := t.logins.Get(r.URL); ok && r.URL.Scheme == "https" {
+	var agent string
+	if t.settings != nil && r.Header.Get("User-Agent") == userAgent {
+		agent = t.settings.UserAgent()
+	}
+	entry, hasLogin := t.logins.Get(r.URL)
+	hasLogin = hasLogin && r.URL.Scheme == "https"
+	if agent != "" || hasLogin {
 		r = r.Clone(r.Context())
+	}
+	if agent != "" {
+		r.Header.Set("User-Agent", agent)
+	}
+	if hasLogin {
 		if entry.Mode == "cookie" {
 			r.Header.Set("Cookie", entry.Secret)
 		} else {

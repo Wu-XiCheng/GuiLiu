@@ -1,6 +1,7 @@
 package download
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -294,7 +295,7 @@ func TestFallsBackWhenServerIgnoresRange(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 	got := waitStatus(t, m, v.ID, StatusCompleted, 20*time.Second)
-	if got.SupportsRange {
+	if got.SupportsRange || got.Connections != 1 {
 		t.Fatalf("job still reports range support after the server ignored ranges")
 	}
 	raw, err := os.ReadFile(got.Path)
@@ -303,6 +304,97 @@ func TestFallsBackWhenServerIgnoresRange(t *testing.T) {
 	}
 	if digest(raw) != digest(payload) {
 		t.Fatalf("single-stream fallback produced corrupt bytes")
+	}
+}
+
+func TestAdaptiveRangeFallbackUsesConfiguredUserAgent(t *testing.T) {
+	const customAgent = "GuiLiuTest/1.0"
+	payload := makePayload(4 << 20)
+	for _, mode := range []string{"probe-rejected", "probe-body-stalled", "transfer-rejected"} {
+		t.Run(mode, func(t *testing.T) {
+			stalled := make(chan struct{})
+			var fullRequests atomic.Int32
+			var unexpectedAgent atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.UserAgent() != customAgent {
+					unexpectedAgent.Store(true)
+				}
+				requested := r.Header.Get("Range")
+				switch {
+				case requested == "":
+					fullRequests.Add(1)
+				case mode == "probe-rejected":
+					w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+					return
+				case mode == "probe-body-stalled":
+					w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+					return
+				case requested == "bytes=0-0":
+				case strings.HasPrefix(requested, "bytes=0-"):
+					close(stalled)
+					<-r.Context().Done()
+					return
+				default:
+					<-stalled
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				http.ServeContent(w, r, "file.bin", time.Time{}, bytes.NewReader(payload))
+			}))
+			t.Cleanup(server.Close)
+			m, dir := newTestManager(t)
+			if _, err := m.settings.Update(func(s *config.Settings) { s.UserAgent = customAgent }); err != nil {
+				t.Fatal(err)
+			}
+			job, err := m.Create(server.URL+"/file.bin", dir, "", 4, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := waitStatus(t, m, job.ID, StatusCompleted, 5*time.Second)
+			if done.SupportsRange || done.Connections != 1 || fullRequests.Load() == 0 || unexpectedAgent.Load() {
+				t.Fatalf("unexpected fallback: range=%v, connections=%d, full requests=%d, wrong UA=%v",
+					done.SupportsRange, done.Connections, fullRequests.Load(), unexpectedAgent.Load())
+			}
+			raw, err := os.ReadFile(done.Path)
+			if err != nil || !bytes.Equal(raw, payload) {
+				t.Fatalf("single-stream result differed from the source: %v", err)
+			}
+		})
+	}
+}
+
+func TestStalledRangeResumesFromBytesAlreadyWritten(t *testing.T) {
+	payload := makePayload(1 << 20)
+	const prefix = 32 << 10
+	var resumed atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Range") {
+		case fmt.Sprintf("bytes=0-%d", len(payload)-1):
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(payload)-1, len(payload)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[:prefix])
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		case fmt.Sprintf("bytes=%d-%d", prefix, len(payload)-1):
+			resumed.Store(true)
+		}
+		http.ServeContent(w, r, "file.bin", time.Time{}, bytes.NewReader(payload))
+	}))
+	t.Cleanup(server.Close)
+	m, dir := newTestManager(t)
+	job, err := m.Create(server.URL+"/file.bin", dir, "", 1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitStatus(t, m, job.ID, StatusCompleted, httpReadIdleTimeout+5*time.Second)
+	raw, err := os.ReadFile(done.Path)
+	if err != nil || !resumed.Load() || !bytes.Equal(raw, payload) {
+		t.Fatalf("stalled range did not resume correctly: resumed=%v, read error=%v", resumed.Load(), err)
 	}
 }
 

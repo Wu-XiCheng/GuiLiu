@@ -213,7 +213,7 @@ func (m *Manager) newClient() *http.Client {
 		ForceAttemptHTTP2:     true,
 		DisableCompression:    true,
 	}
-	return &http.Client{Transport: loginTransport{base: tr, logins: m.siteLogins}}
+	return &http.Client{Transport: loginTransport{base: tr, logins: m.siteLogins, settings: m.settings}}
 }
 
 // defaultConnections is the per-job connection count from settings.

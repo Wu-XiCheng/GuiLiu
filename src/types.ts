@@ -120,6 +120,7 @@ export interface DownloadPreset {
 }
 
 export interface Settings {
+  userAgent?: string;
   downloadDir: string;
   connections: number;
   maxConcurrent: number;

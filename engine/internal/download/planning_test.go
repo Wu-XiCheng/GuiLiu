@@ -34,7 +34,7 @@ func TestScheduledDownloadSurvivesRestartAndHonorsSiteConnections(t *testing.T) 
 		t.Fatalf("schedule changed during restart: %+v, requests %d", loaded, requests.Load())
 	}
 	done := waitStatus(t, manager, job.ID, StatusCompleted, 7*time.Second)
-	if done.Connections != 1 || requests.Load() != 1 || done.StartAt != nil {
+	if done.Connections != 1 || requests.Load() != 2 || done.StartAt != nil {
 		t.Fatalf("unexpected completed job: %+v, requests %d", done, requests.Load())
 	}
 	data, err := os.ReadFile(done.Path)

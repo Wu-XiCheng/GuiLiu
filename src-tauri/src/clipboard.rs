@@ -189,11 +189,11 @@ fn capture_links(text: &str, suffixes: &[String]) -> Option<String> {
     (!links.is_empty()).then(|| links.join("\n"))
 }
 
-fn read_clipboard_text() -> Result<Option<String>, ()> {
+pub fn read_clipboard_text() -> io::Result<Option<String>> {
     unsafe {
         if OpenClipboard(std::ptr::null_mut()) == 0 {
             // Another process holds the clipboard; the next tick will retry.
-            return Err(());
+            return Err(io::Error::last_os_error());
         }
         let handle = GetClipboardData(CF_UNICODETEXT);
         if handle.is_null() {

@@ -196,6 +196,8 @@ The NSIS installer appears in `src-tauri/target/release/bundle/nsis/`. It includ
 
 Use `scripts/set-version.ps1 -Version x.y.z` to synchronize the version across `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and `extension/manifest.json`. Run the script again without arguments to check the versions before building a release.
 
+Run `pwsh -File scripts/prepare-release.ps1` to check versions, run the tests, build both packages, verify the embedded engine and extension, and write `SHA256SUMS` under `.tools/releases/`. The script uses 7-Zip and the Android build setup above. Pass `-LegacyEngine <path-to-0.7.1-engine>` to include the upgrade and resume test.
+
 ## License
 
 MIT

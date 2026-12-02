@@ -2,16 +2,17 @@ package download
 
 import (
 	"context"
-	"io"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // userAgent matters: some CDNs serve different (or no) content to Go's default.
 const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-// ProbeResult is what a single HEAD/GET probe can learn about a URL.
+// ProbeResult describes the response and whether it supports byte ranges.
 type ProbeResult struct {
 	FinalURL      string `json:"finalUrl"`
 	FileName      string `json:"fileName"`
@@ -23,24 +24,15 @@ type ProbeResult struct {
 	ContentLength int64  `json:"contentLength"`
 }
 
-// Probe negotiates with the server: HEAD first, then a one-byte ranged GET when
-// the HEAD response leaves size or range support uncertain.
+// Probe verifies range support with a GET, since Accept-Ranges is advisory.
 func Probe(ctx context.Context, client *http.Client, rawURL string) (*ProbeResult, error) {
-	if p, err := probeHead(ctx, client, rawURL); err == nil && p.Size > 0 && p.Ranges {
-		return p, nil
+	rangeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	p, err := probeGET(rangeCtx, client, rawURL, true)
+	cancel()
+	if ctx.Err() == nil && (errors.Is(err, rangeIgnoredError) || errors.Is(err, context.DeadlineExceeded)) {
+		return probeGET(ctx, client, rawURL, false)
 	}
-
-	p, err := probeRange(ctx, client, rawURL)
-	if err != nil {
-		// A HEAD that at least gave us a size is still useful for a single-stream
-		// download, so fall back to it before giving up.
-		if hp, herr := probeHead(ctx, client, rawURL); herr == nil && hp.Size >= 0 {
-			hp.Ranges = false
-			return hp, nil
-		}
-		return nil, err
-	}
-	return p, nil
+	return p, err
 }
 
 func newRequest(ctx context.Context, method, rawURL string) (*http.Request, error) {
@@ -55,28 +47,40 @@ func newRequest(ctx context.Context, method, rawURL string) (*http.Request, erro
 	return req, nil
 }
 
-func probeHead(ctx context.Context, client *http.Client, rawURL string) (*ProbeResult, error) {
-	req, err := newRequest(ctx, http.MethodHead, rawURL)
+func probeGET(ctx context.Context, client *http.Client, rawURL string, ranged bool) (*ProbeResult, error) {
+	req, err := newRequest(ctx, http.MethodGet, rawURL)
 	if err != nil {
 		return nil, err
+	}
+	if ranged {
+		req.Header.Set("Range", "bytes=0-0")
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<10))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, httpStatusError{"HEAD", resp.StatusCode}
-	}
+
 	p := &ProbeResult{
 		FinalURL:      resp.Request.URL.String(),
 		Size:          resp.ContentLength,
-		Ranges:        strings.Contains(strings.ToLower(resp.Header.Get("Accept-Ranges")), "bytes"),
 		ETag:          resp.Header.Get("ETag"),
 		LastModified:  resp.Header.Get("Last-Modified"),
 		ContentType:   resp.Header.Get("Content-Type"),
 		ContentLength: resp.ContentLength,
+	}
+	if ranged && resp.StatusCode == http.StatusPartialContent {
+		value := resp.Header.Get("Content-Range")
+		start, end, ok := parseContentRange(value)
+		total := parseContentRangeTotal(value)
+		if !ok || start != 0 || end != 0 || total <= 0 || (resp.ContentLength >= 0 && resp.ContentLength != 1) {
+			return nil, rangeIgnoredError
+		}
+		p.Size, p.Ranges = total, true
+	} else if ranged && rangeRejected(resp.StatusCode) {
+		return nil, rangeIgnoredError
+	} else if resp.StatusCode < 200 || resp.StatusCode >= 300 || resp.StatusCode == http.StatusPartialContent {
+		return nil, httpStatusError{"GET", resp.StatusCode}
 	}
 	if name, ok := parseContentDisposition(resp.Header.Get("Content-Disposition")); ok {
 		p.FileName = name
@@ -86,49 +90,13 @@ func probeHead(ctx context.Context, client *http.Client, rawURL string) (*ProbeR
 	return p, nil
 }
 
-func probeRange(ctx context.Context, client *http.Client, rawURL string) (*ProbeResult, error) {
-	req, err := newRequest(ctx, http.MethodGet, rawURL)
-	if err != nil {
-		return nil, err
+func rangeRejected(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusMethodNotAllowed,
+		http.StatusNotAcceptable, http.StatusRequestedRangeNotSatisfiable, http.StatusNotImplemented:
+		return true
 	}
-	req.Header.Set("Range", "bytes=0-0")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<10))
-
-	p := &ProbeResult{
-		FinalURL:      resp.Request.URL.String(),
-		Size:          resp.ContentLength,
-		ETag:          resp.Header.Get("ETag"),
-		LastModified:  resp.Header.Get("Last-Modified"),
-		ContentType:   resp.Header.Get("Content-Type"),
-		ContentLength: resp.ContentLength,
-	}
-	switch resp.StatusCode {
-	case http.StatusPartialContent:
-		p.Ranges = true
-		if total := parseContentRangeTotal(resp.Header.Get("Content-Range")); total >= 0 {
-			p.Size = total
-		}
-		// Content-Length of a 0-0 response is 1 and tells us nothing about total.
-	case http.StatusOK:
-		p.Ranges = false
-	case http.StatusRequestedRangeNotSatisfiable:
-		// Empty file: a range request has nothing to satisfy.
-		p.Ranges = true
-		p.Size = 0
-	default:
-		return nil, httpStatusError{"GET", resp.StatusCode}
-	}
-	if name, ok := parseContentDisposition(resp.Header.Get("Content-Disposition")); ok {
-		p.FileName = name
-	} else {
-		p.FileName = fileNameFromURL(p.FinalURL)
-	}
-	return p, nil
+	return false
 }
 
 // parseContentRangeTotal parses the "/total" part of "bytes 0-0/12345".

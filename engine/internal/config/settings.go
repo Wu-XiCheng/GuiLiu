@@ -24,6 +24,8 @@ type Settings struct {
 	AutoOpenFolder bool `json:"autoOpenFolder"`
 	// Proxy is an optional http(s) proxy URL; empty means "use environment".
 	Proxy string `json:"proxy"`
+	// UserAgent overrides the default User-Agent for HTTP downloads.
+	UserAgent string `json:"userAgent"`
 	// SpeedLimitKBps caps the whole app in KiB/s; 0 means unlimited.
 	SpeedLimitKBps int `json:"speedLimitKBps"`
 	// CategoriesEnabled files each download into a per-kind subdirectory.
@@ -170,6 +172,21 @@ func (s *Store) Get() Settings {
 	return clone(s.cur)
 }
 
+func (s *Store) UserAgent() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cur.UserAgent
+}
+
+func ValidUserAgent(value string) bool {
+	for _, b := range []byte(value) {
+		if b < ' ' || b == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Store) DataDir() string { return filepath.Dir(s.path) }
 
 // Update applies fn to a copy, sanitizes it, persists it, then swaps it in.
@@ -226,6 +243,10 @@ func (s *Store) DownloadDir() (string, error) {
 }
 
 func (s *Store) sanitize() {
+	s.cur.UserAgent = strings.TrimSpace(s.cur.UserAgent)
+	if !ValidUserAgent(s.cur.UserAgent) {
+		s.cur.UserAgent = ""
+	}
 	if s.cur.BTNetwork == nil {
 		s.cur.BTNetwork = newBTNetwork()
 	}

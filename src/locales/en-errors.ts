@@ -1,4 +1,5 @@
 const messages: Record<string, string> = {
+  "User-Agent 不能包含控制字符": "User-Agent cannot contain control characters",
   "版本号格式无效": "Invalid version number",
   "不支持离线保存此资源类型": "This resource type cannot be saved offline",
   "部分下载文件不存在或大小已变更": "The partial file is missing or its size has changed",

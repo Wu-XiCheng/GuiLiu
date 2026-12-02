@@ -356,9 +356,17 @@ func (s *Server) getSettings(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
-	var in config.Settings
-	if err := decodeJSONLimit(w, r, &in, 512<<10); err != nil {
+	var input struct {
+		config.Settings
+		UserAgent *string `json:"userAgent"`
+	}
+	if err := decodeJSONLimit(w, r, &input, 512<<10); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	in := input.Settings
+	if input.UserAgent != nil && !config.ValidUserAgent(*input.UserAgent) {
+		writeErr(w, http.StatusBadRequest, "User-Agent 不能包含控制字符")
 		return
 	}
 	if !in.QueueWindow.Valid() {
@@ -381,6 +389,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.settings.Update(func(cur *config.Settings) {
+		in.UserAgent = cur.UserAgent
+		if input.UserAgent != nil {
+			in.UserAgent = *input.UserAgent
+		}
 		in.QueuePaused = cur.QueuePaused
 		in.DownloadQueues = cur.DownloadQueues
 		in.Remote = cur.Remote

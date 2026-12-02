@@ -1403,6 +1403,7 @@ async function loadSettings(): Promise<void> {
     $<HTMLInputElement>("set-concurrent").value = String(s.maxConcurrent);
     $<HTMLInputElement>("set-speed-limit").value = String(s.speedLimitKBps);
     $<HTMLInputElement>("set-proxy").value = s.proxy;
+    $<HTMLInputElement>("set-user-agent").value = s.userAgent ?? "";
     $<HTMLInputElement>("set-autoreveal").checked = s.autoOpenFolder;
     $<HTMLInputElement>("set-event-sounds").checked = localStorage.getItem(soundKey) === "1";
     $<HTMLInputElement>("queue-start").value = s.queueWindow?.start ?? "";
@@ -1462,6 +1463,7 @@ async function saveSettings(): Promise<void> {
     speedLimitKBps: Number($<HTMLInputElement>("set-speed-limit").value),
     autoOpenFolder: $<HTMLInputElement>("set-autoreveal").checked,
     proxy: $<HTMLInputElement>("set-proxy").value.trim(),
+    userAgent: $<HTMLInputElement>("set-user-agent").value.trim(),
     categoriesEnabled: $<HTMLInputElement>("set-categories").checked,
     categoryDirs,
     siteLimits,
@@ -1487,6 +1489,7 @@ async function saveSettings(): Promise<void> {
     $<HTMLInputElement>("set-connections").value = String(saved.connections);
     $<HTMLInputElement>("set-concurrent").value = String(saved.maxConcurrent);
     $<HTMLInputElement>("set-speed-limit").value = String(saved.speedLimitKBps);
+    $<HTMLInputElement>("set-user-agent").value = saved.userAgent ?? "";
     const desiredAutostart = $<HTMLInputElement>("set-autostart").checked;
     if (autostartEnabled !== undefined && desiredAutostart !== autostartEnabled) {
       try {
@@ -1882,7 +1885,9 @@ function isMagnet(link: string): boolean {
 /** Fills the dialog's link box from the clipboard, keeping multi-line pastes. */
 async function pasteFromClipboard(): Promise<void> {
   try {
-    const text = await navigator.clipboard.readText();
+    const text = isTauri() && navigator.userAgent.includes("Windows")
+      ? await invoke<string | null>("paste_task_text") ?? ""
+      : await navigator.clipboard.readText();
     const links = extractUrls(text);
     if (links.length === 0) {
       setHint(tr("剪贴板里没有可用的直链。"), true);
@@ -1892,7 +1897,7 @@ async function pasteFromClipboard(): Promise<void> {
     urlField.focus();
     syncTaskMode();
   } catch {
-    setHint(tr("读取剪贴板被拒绝了，手动粘贴吧。"), true);
+    setHint(tr("无法读取剪贴板，请重试或手动粘贴。"), true);
   }
 }
 

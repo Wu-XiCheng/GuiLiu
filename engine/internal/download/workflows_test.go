@@ -22,7 +22,8 @@ func TestBrowserRecoveryUsesOnlyValidatedRanges(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"file-v1"`)
 		w.Header().Set("Accept-Ranges", "bytes")
-		if r.Method == http.MethodGet && r.URL.Query().Get("token") == "changed" {
+		// Simulate a validator that changes after both probes, during transfer.
+		if r.Header.Get("Range") != "bytes=0-0" && r.URL.Query().Get("token") == "changed" {
 			w.Header().Set("ETag", `"file-v2"`)
 		}
 		http.ServeContent(w, r, "file.zip", time.Time{}, bytes.NewReader(data))

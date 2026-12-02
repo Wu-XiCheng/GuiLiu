@@ -19,6 +19,8 @@ import (
 
 var bufPool = sync.Pool{New: func() any { b := make([]byte, 64<<10); return &b }}
 
+const httpReadIdleTimeout = 15 * time.Second
+
 // Job is one download. The zero value is not usable: create it via Manager.
 type Job struct {
 	ID  string
@@ -365,7 +367,10 @@ func (j *Job) execute() {
 			j.fail(errors.New("部分下载文件不存在或大小已变更"))
 			return
 		}
-	} else if total > 0 {
+	} else {
+		if total < 0 || !j.rangeEnabled() {
+			total = 0
+		}
 		endWrite := j.beginDiskWrite()
 		err := file.Truncate(total)
 		endWrite()
@@ -373,8 +378,6 @@ func (j *Job) execute() {
 			j.fail(fmt.Errorf("allocate %s: %w", path, err))
 			return
 		}
-	} else {
-		_ = file.Truncate(0)
 	}
 
 	for attempt := 0; attempt < 2; attempt++ {
@@ -391,22 +394,23 @@ func (j *Job) execute() {
 			j.finish()
 			return
 		}
+		if j.ctx.Err() != nil {
+			return
+		}
 		if errors.Is(err, rangeIgnoredError) && j.rangeEnabled() {
-			// The server advertised ranges but answered a range request with 200.
-			// Cancelling every segment has already happened inside runSegments.
 			j.mu.Lock()
-			j.supportsRange = false
-			j.segments = []Segment{{Start: 0, End: j.totalSize - 1}}
-			j.segDone = nil
+			j.useSingleStreamLocked()
 			j.mu.Unlock()
-			if err := file.Truncate(0); err != nil {
+			j.speed.reset()
+			j.flush()
+			endWrite := j.beginDiskWrite()
+			err := file.Truncate(0)
+			endWrite()
+			if err != nil {
 				j.fail(err)
 				return
 			}
 			continue
-		}
-		if j.ctx.Err() != nil {
-			return
 		}
 		j.fail(err)
 		return
@@ -414,8 +418,7 @@ func (j *Job) execute() {
 	j.fail(errors.New("download failed: server kept ignoring range requests"))
 }
 
-// runSegments starts one goroutine per segment and waits for all of them.
-// A rangeIgnoredError cancels the remaining siblings before returning.
+// runSegments lets each connection take another segment as soon as it is free.
 func (j *Job) runSegments(file *os.File) error {
 	segs := j.segmentCopies()
 	if len(segs) == 0 {
@@ -428,48 +431,41 @@ func (j *Job) runSegments(file *os.File) error {
 	}
 	j.mu.Lock()
 	j.segDone = done
+	workers := min(j.connections, len(segs))
 	j.mu.Unlock()
 
-	ctx, cancel := context.WithCancel(j.ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(j.ctx)
+	defer cancel(nil)
 
-	var wg sync.WaitGroup
-	errCh := make(chan error, len(segs))
+	pending := make(chan int, len(segs))
 	for i := range segs {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			// errCh holds one slot per segment, so this send can never block and
-			// can never be dropped by a cancelled sibling's select.
-			errCh <- j.downloadSegment(ctx, i, file)
-		}(i)
+		if segs[i].End < 0 || segs[i].Done < segs[i].Size() {
+			pending <- i
+		}
+	}
+	close(pending)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := range pending {
+				if err := j.downloadSegment(ctx, i, file); err != nil {
+					cancel(err)
+					return
+				}
+			}
+		})
 	}
 
 	stopFlush := make(chan struct{})
-	go j.flushLoop(stopFlush)
+	flushDone := make(chan struct{})
+	go func() {
+		defer close(flushDone)
+		j.flushLoop(stopFlush)
+	}()
 	wg.Wait()
 	close(stopFlush)
-	close(errCh)
-
-	var firstErr error
-	for err := range errCh {
-		if err == nil {
-			continue
-		}
-		if errors.Is(err, rangeIgnoredError) || errors.Is(err, replacementChangedError) {
-			// Fail fast: further range attempts are pointless.
-			return err
-		}
-		if firstErr == nil {
-			firstErr = err
-		}
-	}
-	if firstErr == nil && ctx.Err() != nil {
-		// A pause or cancel stopped the transfer underneath us. Report that so
-		// run() does not mistake a short file for a complete one.
-		return ctx.Err()
-	}
-	return firstErr
+	<-flushDone
+	return context.Cause(ctx)
 }
 
 func (j *Job) flushLoop(stop <-chan struct{}) {
@@ -519,9 +515,6 @@ func (j *Job) prepare() error {
 	if j.totalSize > 0 {
 		if p.Size >= 0 && p.Size != j.totalSize {
 			changed = true
-		}
-		if len(j.mirrors) != 0 {
-			changed = changed || j.supportsRange != p.Ranges
 		}
 		if len(j.mirrors) == 0 && p.ETag != "" && j.etag != "" && p.ETag != j.etag {
 			changed = true
@@ -588,8 +581,14 @@ func (j *Job) prepare() error {
 			addresses = append(addresses, source.url)
 		}
 		j.connections = j.mgr.connectionLimit(j.connections, addresses...)
-		j.segments = buildSegments(p.Size, p.Ranges, j.connections)
+		if p.Ranges {
+			j.segments = buildSegments(p.Size, j.connections)
+		}
 		j.segDone = nil
+	}
+	if !p.Ranges || !j.supportsRange {
+		j.totalSize = p.Size
+		j.useSingleStreamLocked()
 	}
 
 	if j.finalURL == "" || p.FinalURL != "" {
@@ -599,17 +598,26 @@ func (j *Job) prepare() error {
 	j.lastModified = p.LastModified
 	j.contentType = p.ContentType
 	if len(j.segments) > 0 {
-		j.connections = len(j.segments)
+		j.connections = max(1, min(j.connections, len(j.segments)))
 	}
 	j.updatedAt = time.Now()
 	return nil
 }
 
-func buildSegments(size int64, ranges bool, connections int) []Segment {
-	if !ranges || size <= 0 {
-		return []Segment{{Start: 0, End: size - 1}}
+func buildSegments(size int64, connections int) []Segment {
+	// Large files use more segments than connections so a slow connection's
+	// remaining work is limited while faster connections keep taking new work.
+	if connections > 1 && size/int64(connections) >= 8<<20 {
+		connections *= 4
 	}
 	return splitSegments(size, connections)
+}
+
+func (j *Job) useSingleStreamLocked() {
+	j.supportsRange = false
+	j.connections = 1
+	j.segments = []Segment{{Start: 0, End: max(-1, j.totalSize-1)}}
+	j.segDone = nil
 }
 
 func (j *Job) segmentCopies() []Segment {
@@ -660,34 +668,30 @@ func (j *Job) downloadSegment(ctx context.Context, idx int, file *os.File) error
 			}
 		}
 	}
-	j.mu.RUnlock()
-
-	if seg.End >= 0 && seg.Done >= seg.Size() {
-		return nil
-	}
 	donePtr := j.segDone[idx]
-	if !ranges && donePtr.Load() > 0 {
-		// A non-range server cannot resume; the caller truncated the file.
-		donePtr.Store(0)
-	}
+	j.mu.RUnlock()
 
 	maxAttempts := max(5, len(sources)*2)
 	var lastErr error
-	ignoredRange := false
+	rejected := make(map[string]bool)
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		address := sources[(idx+attempt)%len(sources)]
+		if rejected[address] {
+			continue
+		}
 		err := j.fetchInto(ctx, file, seg, ranges, address, donePtr)
 		if err == nil {
 			return nil
 		}
 		if errors.Is(err, rangeIgnoredError) {
-			if len(j.mirrors) == 0 {
+			rejected[address] = true
+			if len(rejected) == len(sources) {
 				return err
 			}
-			ignoredRange = true
+			continue
 		}
 		if errors.Is(err, replacementChangedError) {
 			return err
@@ -704,6 +708,9 @@ func (j *Job) downloadSegment(ctx context.Context, idx int, file *os.File) error
 		if attempt+1 < len(sources) {
 			continue
 		}
+		if attempt+1 == maxAttempts {
+			break
+		}
 		delay := time.Duration(300*(1<<min(attempt, 5))) * time.Millisecond
 		if delay > 5*time.Second {
 			delay = 5 * time.Second
@@ -714,7 +721,7 @@ func (j *Job) downloadSegment(ctx context.Context, idx int, file *os.File) error
 			return ctx.Err()
 		}
 	}
-	if ignoredRange {
+	if len(rejected) > 0 {
 		return rangeIgnoredError
 	}
 	return fmt.Errorf("segment %d: %w", idx, lastErr)
@@ -724,7 +731,9 @@ func (j *Job) fetchInto(ctx context.Context, file *os.File, seg Segment, ranges 
 	done := donePtr.Load()
 	useRange := ranges && seg.End >= 0
 
-	req, err := newRequest(ctx, http.MethodGet, rawURL)
+	requestCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req, err := newRequest(requestCtx, http.MethodGet, rawURL)
 	if err != nil {
 		return err
 	}
@@ -745,40 +754,30 @@ func (j *Job) fetchInto(ctx context.Context, file *os.File, seg Segment, ranges 
 	defer resp.Body.Close()
 
 	if useRange {
-		if j.strictResume {
-			value := resp.Header.Get("Content-Range")
-			start, end, ok := parseContentRange(value)
-			if resp.StatusCode != http.StatusPartialContent || !ok || start != seg.Start+done || end != seg.End ||
-				parseContentRangeTotal(value) != j.totalSize || resp.Header.Get("ETag") != j.etag ||
-				!sameHTTPFilePath(rawURL, resp.Request.URL.String()) {
-				return replacementChangedError
-			}
+		value := resp.Header.Get("Content-Range")
+		start, end, ok := parseContentRange(value)
+		valid := ok && start == seg.Start+done && end == seg.End && parseContentRangeTotal(value) == j.totalSize &&
+			(resp.ContentLength < 0 || resp.ContentLength == end-start+1)
+		if j.strictResume && (resp.StatusCode != http.StatusPartialContent || !valid ||
+			resp.Header.Get("ETag") != j.etag || !sameHTTPFilePath(rawURL, resp.Request.URL.String())) {
+			return replacementChangedError
 		}
-		if len(j.mirrors) != 0 && resp.StatusCode == http.StatusPartialContent {
-			value := resp.Header.Get("Content-Range")
-			start, end, ok := parseContentRange(value)
-			if !ok || start != seg.Start+done || end != seg.End || parseContentRangeTotal(value) != j.totalSize {
-				return errors.New("镜像返回的分片范围不匹配")
+		if resp.StatusCode == http.StatusPartialContent {
+			if !valid {
+				return rangeIgnoredError
 			}
-		}
-		switch resp.StatusCode {
-		case http.StatusPartialContent:
-			if start, _, ok := parseContentRange(resp.Header.Get("Content-Range")); ok && start != seg.Start+done {
-				return fmt.Errorf("server sent range from %d, expected %d", start, seg.Start+done)
-			}
-		case http.StatusOK:
+		} else if resp.StatusCode == http.StatusOK || rangeRejected(resp.StatusCode) {
 			return rangeIgnoredError
-		default:
+		} else {
 			return httpStatusError{"Range", resp.StatusCode}
 		}
 	} else {
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 || resp.StatusCode == http.StatusPartialContent {
 			return httpStatusError{"GET", resp.StatusCode}
 		}
 		if done != 0 {
 			// Single stream restarted at byte zero.
 			donePtr.Store(0)
-			done = 0
 			if err := file.Truncate(0); err != nil {
 				return err
 			}
@@ -786,7 +785,7 @@ func (j *Job) fetchInto(ctx context.Context, file *os.File, seg Segment, ranges 
 	}
 
 	var reader io.Reader = resp.Body
-	if seg.End >= 0 {
+	if useRange {
 		remain := seg.Size() - donePtr.Load()
 		if remain <= 0 {
 			return nil
@@ -798,8 +797,15 @@ func (j *Job) fetchInto(ctx context.Context, file *os.File, seg Segment, ranges 
 	bufp := bufPool.Get().(*[]byte)
 	defer bufPool.Put(bufp)
 	buf := *bufp
+	// Time only network reads, so configured bandwidth limits and disk I/O
+	// never trigger the idle timeout.
+	idle := time.AfterFunc(httpReadIdleTimeout, cancel)
+	defer idle.Stop()
 	for {
 		n, rerr := reader.Read(buf)
+		if !idle.Stop() {
+			return fmt.Errorf("waiting for HTTP response data: %w", os.ErrDeadlineExceeded)
+		}
 		if n > 0 {
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				return werr
@@ -824,6 +830,7 @@ func (j *Job) fetchInto(ctx context.Context, file *os.File, seg Segment, ranges 
 		if rerr != nil {
 			return rerr
 		}
+		idle.Reset(httpReadIdleTimeout)
 	}
 	if seg.End >= 0 && donePtr.Load() < seg.Size() {
 		return io.ErrUnexpectedEOF

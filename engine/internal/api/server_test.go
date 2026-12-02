@@ -138,8 +138,7 @@ func TestHealthAndSettings(t *testing.T) {
 		t.Fatalf("version = %v", health["version"])
 	}
 
-	// Partial update: only the connections field is sent.
-	resp = do(t, authed(t, http.MethodPut, ts.URL+"/api/settings", `{"downloadDir":"","connections":16,"maxConcurrent":3,"autoOpenFolder":true,"proxy":""}`))
+	resp = do(t, authed(t, http.MethodPut, ts.URL+"/api/settings", `{"downloadDir":"","connections":16,"maxConcurrent":3,"autoOpenFolder":true,"proxy":"","userAgent":" GuiLiuTest/1.0 "}`))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("put settings status = %d", resp.StatusCode)
 	}
@@ -147,8 +146,12 @@ func TestHealthAndSettings(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
 		t.Fatalf("decode settings: %v", err)
 	}
-	if st.Connections != 16 || st.MaxConcurrent != 3 || !st.AutoOpenFolder {
+	if st.Connections != 16 || st.MaxConcurrent != 3 || !st.AutoOpenFolder || st.UserAgent != "GuiLiuTest/1.0" {
 		t.Fatalf("settings not applied: %+v", st)
+	}
+	resp = do(t, authed(t, http.MethodPut, ts.URL+"/api/settings", `{"userAgent":"bad\r\nheader"}`))
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid User-Agent status = %d", resp.StatusCode)
 	}
 }
 

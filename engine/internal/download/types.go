@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// rangeIgnoredError means the server answered a ranged request with 200:
+// rangeIgnoredError means the server did not deliver the requested byte range:
 // it cannot resume ranges, so the job must restart as a single stream.
 var rangeIgnoredError = errors.New("server ignored the Range header")
 var replacementChangedError = errors.New("新链接的文件或分片响应发生变化，已保留原进度")

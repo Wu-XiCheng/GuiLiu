@@ -77,6 +77,61 @@ func TestMirrorsDistributeSegmentsAndVerifyChecksum(t *testing.T) {
 	}
 }
 
+func TestMirrorFailoverKeepsPartialRange(t *testing.T) {
+	payload := makePayload(1 << 20)
+	const prefix = 64 << 10
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			http.ServeContent(w, r, "file.bin", time.Time{}, bytes.NewReader(payload))
+			return
+		}
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		if r.Method == http.MethodHead {
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(payload)-1, len(payload)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[:prefix])
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	t.Cleanup(primary.Close)
+
+	mirrorRange := make(chan string, 1)
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		if r.Method == http.MethodGet && r.Header.Get("Range") != "bytes=0-0" {
+			select {
+			case mirrorRange <- r.Header.Get("Range"):
+			default:
+			}
+		}
+		http.ServeContent(w, r, "file.bin", time.Time{}, bytes.NewReader(payload))
+	}))
+	t.Cleanup(backup.Close)
+
+	manager, dir := newTestManager(t)
+	view, err := manager.CreatePlanned(primary.URL+"/file.bin", dir, "", 1, "", Plan{
+		Mirrors: []string{backup.URL + "/file.bin"}, SHA256: digest(payload),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitStatus(t, manager, view.ID, StatusCompleted, 5*time.Second)
+	if done.Checksum != "verified" {
+		t.Fatalf("checksum after failover: %q", done.Checksum)
+	}
+	select {
+	case actual := <-mirrorRange:
+		if want := fmt.Sprintf("bytes=%d-%d", prefix, len(payload)-1); actual != want {
+			t.Fatalf("backup range = %q, want %q", actual, want)
+		}
+	default:
+		t.Fatal("download did not reach the backup mirror")
+	}
+}
+
 func TestOfflineMirrorRewritesLinksAndHonorsRobots(t *testing.T) {
 	var privateRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -253,41 +308,53 @@ func ftpFixture(t *testing.T, payload []byte, updated *atomic.Bool, tlsConfig *t
 }
 
 func TestFTPResumesUsingREST(t *testing.T) {
-	payload := makePayload(128 << 10)
-	var updated atomic.Bool
-	address, offset, resumeFixture := ftpFixture(t, payload, &updated, nil)
-	manager, dir := newTestManager(t)
-	job, err := manager.Create(address, dir, "", 8, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		view, _ := manager.Get(job.ID)
-		if view.Downloaded > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("FTP did not make progress: %+v", view)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if err := manager.Pause(job.ID); err != nil {
-		t.Fatal(err)
-	}
-	resumeFixture()
-	paused, _ := manager.Get(job.ID)
-	if paused.Status != StatusPaused || paused.Downloaded <= 0 {
-		t.Fatalf("pause: %+v", paused)
-	}
-	if err := manager.Resume(job.ID); err != nil {
-		t.Fatal(err)
-	}
-	done := waitStatus(t, manager, job.ID, StatusCompleted, 5*time.Second)
-	file, err := os.ReadFile(done.Path)
-	if done.Kind != KindFTP || done.Connections != 1 || offset.Load() != paused.Downloaded ||
-		err != nil || !bytes.Equal(file, payload) {
-		t.Fatalf("FTP resume incorrect: %+v, REST=%d, err=%v", done, offset.Load(), err)
+	for _, scenario := range []struct {
+		name string
+		stop Status
+	}{
+		{name: "paused", stop: StatusPaused},
+		{name: "connection closes early", stop: StatusError},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			payload := makePayload(128 << 10)
+			var updated atomic.Bool
+			address, offset, resumeFixture := ftpFixture(t, payload, &updated, nil)
+			manager, dir := newTestManager(t)
+			job, err := manager.Create(address, dir, "", 8, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				view, _ := manager.Get(job.ID)
+				if view.Downloaded > 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("FTP did not make progress: %+v", view)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if scenario.stop == StatusPaused {
+				if err := manager.Pause(job.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resumeFixture()
+			stopped := waitStatus(t, manager, job.ID, scenario.stop, 5*time.Second)
+			if stopped.Downloaded <= 0 {
+				t.Fatalf("FTP lost partial progress: %+v", stopped)
+			}
+			if err := manager.Resume(job.ID); err != nil {
+				t.Fatal(err)
+			}
+			done := waitStatus(t, manager, job.ID, StatusCompleted, 5*time.Second)
+			file, err := os.ReadFile(done.Path)
+			if done.Kind != KindFTP || done.Connections != 1 || offset.Load() != stopped.Downloaded ||
+				err != nil || !bytes.Equal(file, payload) {
+				t.Fatalf("FTP resume incorrect: %+v, REST=%d, err=%v", done, offset.Load(), err)
+			}
+		})
 	}
 }
 

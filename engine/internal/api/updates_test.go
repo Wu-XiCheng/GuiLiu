@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"guiliu/engine/internal/download"
 )
 
 func TestUpdateChecksOnlyOfficialStableReleaseAndComparesNumbers(t *testing.T) {
@@ -43,6 +45,23 @@ func TestUpdateChecksOnlyOfficialStableReleaseAndComparesNumbers(t *testing.T) {
 	if res.StatusCode != http.StatusConflict {
 		t.Fatalf("stale release should not be downloaded: %s", res.Status)
 	}
+	paused := do(t, authed(t, http.MethodPost, local.URL+"/api/queue/pause", ""))
+	if paused.StatusCode != http.StatusOK {
+		t.Fatalf("could not pause dispatch for the test: %s", paused.Status)
+	}
+	res = do(t, authed(t, http.MethodPost, local.URL+"/api/updates/download", `{"tag":"v0.10.0"}`))
+	var job download.JobView
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("could not add the new installer: %s", res.Status)
+	}
+	if err := json.NewDecoder(res.Body).Decode(&job); err != nil {
+		t.Fatal(err)
+	}
+	if job.URL != "https://github.com/Wu-XiCheng/GuiLiu/releases/download/v0.10.0/GuiLiu.exe" ||
+		job.ExpectedSHA256 != out.InstallerSHA256 || job.Status != download.StatusQueued {
+		t.Fatalf("update queued incorrect URL, checksum, or status: %+v", job)
+	}
+
 	if again := get(); !again.Available || lookups.Load() != 1 {
 		t.Fatalf("expected cached response, lookups=%d", lookups.Load())
 	}
