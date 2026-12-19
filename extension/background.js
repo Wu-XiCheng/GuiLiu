@@ -1,12 +1,32 @@
 import { fileName, httpUrl, MAX_RESOURCES, RESOURCE_KEY, resourceFromResponse } from "./resources.js";
 import { allowsCapture, DEFAULT_RULES, parseRules } from "./capture-rules.js";
+import { captureHeaders } from "./request-context.js";
 
 const INGEST = "http://127.0.0.1:17890/ingest";
 const HTTP_REQUESTS = { urls: ["http://*/*", "https://*/*"] };
 const updates = new Map();
 const recentResponses = new Map();
 const redirectSources = new Map();
+const sending = new Map();
+const tabRequests = new Map();
 const RESPONSE_WINDOW = 15_000;
+const REQUEST_WINDOW = 5 * 60_000;
+
+function remember(map, key, value) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > 512) map.delete(map.keys().next().value);
+}
+
+chrome.webRequest.onSendHeaders.addListener((details) => {
+  if (details.method !== "GET" || details.initiator?.startsWith("chrome-extension://")) return;
+  const url = httpUrl(details.url);
+  if (!url) return;
+  url.hash = "";
+  const request = { url: url.href, tabId: details.tabId, headers: captureHeaders(details.requestHeaders), time: Date.now() };
+  remember(sending, details.requestId, request);
+  if (details.tabId >= 0) remember(tabRequests, `${details.tabId}:${url.href}`, request);
+}, HTTP_REQUESTS, ["requestHeaders", "extraHeaders"]);
 
 // Session storage keeps the resource list when Chromium suspends the worker.
 // Serialize updates for each tab so simultaneous requests cannot lose entries.
@@ -42,7 +62,7 @@ chrome.webRequest.onBeforeRedirect.addListener(({ requestId, method, url, redire
 }, HTTP_REQUESTS);
 
 for (const event of [chrome.webRequest.onCompleted, chrome.webRequest.onErrorOccurred]) {
-  event.addListener(({ requestId }) => redirectSources.delete(requestId), HTTP_REQUESTS);
+  event.addListener(({ requestId }) => { redirectSources.delete(requestId); sending.delete(requestId); }, HTTP_REQUESTS);
 }
 
 chrome.webRequest.onHeadersReceived.addListener((details) => {
@@ -56,10 +76,13 @@ chrome.webRequest.onHeadersReceived.addListener((details) => {
         url.hash = "";
         const now = Date.now();
         const previous = recentResponses.get(url.href);
-        const method = previous && now - previous.time <= RESPONSE_WINDOW && previous.method !== details.method
+        const method = previous && now - previous.time <= RESPONSE_WINDOW && (previous.method !== details.method || previous.requestId !== details.requestId)
           ? null : details.method;
+        const request = sending.get(details.requestId);
+        const contentType = details.responseHeaders?.find(({ name }) => name.toLowerCase() === "content-type")?.value;
         recentResponses.delete(url.href);
-        recentResponses.set(url.href, { method, time: now, resource });
+        recentResponses.set(url.href, { method, time: now, resource, requestId: details.requestId,
+          headers: request?.url === url.href ? request.headers : undefined, contentType });
         if (recentResponses.size > 256) recentResponses.delete(recentResponses.keys().next().value);
       }
     }
@@ -112,8 +135,12 @@ chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url, documentId 
   }));
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => updateTab(tabId, () => ({ entries: [] })));
-chrome.tabs.onReplaced.addListener((_added, removed) => updateTab(removed, () => ({ entries: [] })));
+function forgetTab(tabId) {
+  for (const [key, request] of tabRequests) if (request.tabId === tabId) tabRequests.delete(key);
+  updateTab(tabId, () => ({ entries: [] }));
+}
+chrome.tabs.onRemoved.addListener(forgetTab);
+chrome.tabs.onReplaced.addListener((_added, removed) => forgetTab(removed));
 
 chrome.downloads.onCreated.addListener((item) => {
   void takeOverDownload(item).catch(() => {});
@@ -125,11 +152,16 @@ async function takeOverDownload(item) {
   if (!url || !httpUrl(item.url)) return;
   url.hash = "";
   const response = recentResponses.get(url.href);
-  if (response?.method !== "GET" || Date.now() - response.time > RESPONSE_WINDOW || response.resource?.kind === "播放列表") return;
+  if (response?.method !== "GET" || !response.headers || Date.now() - response.time > RESPONSE_WINDOW || response.resource?.kind === "播放列表") return;
   const { autoTakeover, captureRules } = await chrome.storage.local.get({ autoTakeover: true, captureRules: DEFAULT_RULES });
   if (!autoTakeover) return;
   const suggestedName = response.resource?.fileName || fileName(item.filename);
   if (!allowsCapture(parseRules({ ...DEFAULT_RULES, ...captureRules }), suggestedName, [item.url, url.href], httpUrl(item.referrer)?.href)) return;
+
+  // Confirm the desktop can reproduce the response while the original browser
+  // transfer is still running. Browser-only links are allowed to finish there.
+  const replay = await checkReplay(url.href, response.headers, item.totalBytes > 0 ? item.totalBytes : response.resource?.size, response.contentType);
+  if (!replay) return;
 
   // Keep the browser transfer paused until the desktop accepts the handoff.
   // If it cannot be paused, let the browser finish it normally.
@@ -144,7 +176,7 @@ async function takeOverDownload(item) {
     if (!current?.paused || current.state !== "in_progress" || current.danger !== "safe") return;
     const name = response.resource?.fileName || fileName(current.filename);
     const sourceUrl = httpUrl(item.url)?.href;
-    accepted = (await send(url.href, name, false, sourceUrl)).ok;
+    accepted = (await send(url.href, name, false, sourceUrl, response.headers)).ok;
     if (accepted) await chrome.downloads.cancel(item.id);
   } finally {
     if (!accepted) await chrome.downloads.resume(item.id).catch(() => {});
@@ -181,7 +213,7 @@ installMenus();
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const url = info.linkUrl || info.srcUrl || info.pageUrl;
   if (!url) return;
-  const result = await send(url);
+  const result = await send(url, undefined, false, undefined, await headersFor(url, tab, info.frameUrl || info.pageUrl));
   if (!result.ok && tab?.id !== undefined) {
     await chrome.action.setBadgeText({ tabId: tab.id, text: "!" }).catch(() => {});
     setTimeout(() => updateTab(tab.id, (state) => state), 2200);
@@ -190,7 +222,12 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.type === "guiliu:send" && typeof message.url === "string") {
-    void send(message.url, message.fileName, message.media === true).then(respond);
+    void (async () => {
+      const tab = sender.tab ?? (Number.isInteger(message.tabId) ? await chrome.tabs.get(message.tabId).catch(() => null) : null);
+      const target = message.media ? message.url : httpUrl(message.finalUrl)?.href || message.url;
+      return send(target, message.fileName, message.media === true, target !== message.url ? message.url : undefined,
+        await headersFor(target, tab, sender.tab ? sender.url : tab?.url));
+    })().then(respond, () => respond({ ok: false, error: "无法读取浏览器请求信息" }));
     return true;
   }
   if (message?.type === "guiliu:send-batch" && Array.isArray(message.urls)) {
@@ -200,7 +237,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     } else {
       const mediaUrls = Array.isArray(message.mediaUrls)
         ? [...new Set(message.mediaUrls.map((raw) => httpUrl(raw)?.href).filter((url) => url && urls.includes(url)))] : [];
-      void postIngest({ urls: [...new Set(urls)], mediaUrls }).then(respond);
+      void (async () => {
+        const tab = sender.tab ?? (Number.isInteger(message.tabId) ? await chrome.tabs.get(message.tabId).catch(() => null) : null);
+        const requestHeaders = Object.fromEntries(await Promise.all([...new Set(urls)].map(async (url) =>
+          [url, await headersFor(url, tab, sender.tab ? sender.url : tab?.url)])));
+        return postIngest({ urls: [...new Set(urls)], mediaUrls, requestHeaders });
+      })().then(respond, () => respond({ ok: false, error: "无法读取浏览器请求信息" }));
       return true;
     }
   }
@@ -215,10 +257,39 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   return false;
 });
 
-async function send(raw, fileName, media = false, sourceUrl) {
+async function headersFor(raw, tab, pageURL) {
+  const url = httpUrl(raw);
+  if (!url || !tab || tab.incognito) return undefined;
+  url.hash = "";
+  const observed = tabRequests.get(`${tab.id}:${url.href}`);
+  if (observed && Date.now() - observed.time <= REQUEST_WINDOW) return observed.headers;
+  const headers = { "user-agent": navigator.userAgent };
+  const page = httpUrl(pageURL);
+  if (!page) return headers;
+  page.hash = "";
+  if (!(page.protocol === "https:" && url.protocol === "http:")) {
+    headers.referer = page.origin === url.origin ? page.href : page.origin + "/";
+  }
+  // Explicit same-origin link actions may happen before the browser has made
+  // a GET. Read only the matching cookie store and URL for that action.
+  if (page.origin === url.origin && httpUrl(tab.url)?.origin === url.origin) {
+    try {
+      const store = (await chrome.cookies.getAllCookieStores()).find((entry) => entry.tabIds.includes(tab.id));
+      if (store) {
+        const cookies = await chrome.cookies.getAll({ url: url.href, storeId: store.id });
+        const value = cookies.filter((cookie) => !cookie.partitionKey).map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
+        if (value) headers.cookie = value;
+      }
+    } catch { /* The observed request or referrer is still useful. */ }
+  }
+  return headers;
+}
+
+async function send(raw, fileName, media = false, sourceUrl, headers) {
   const url = httpUrl(raw);
   if (!url) return { ok: false, error: "请选择 HTTP 或 HTTPS 链接" };
-  return postIngest({ url: url.href, sourceUrl, fileName: typeof fileName === "string" ? fileName : undefined, mediaUrls: media ? [url.href] : undefined });
+  return postIngest({ url: url.href, sourceUrl, fileName: typeof fileName === "string" ? fileName : undefined, mediaUrls: media ? [url.href] : undefined,
+    requestHeaders: headers ? { [url.href]: headers } : undefined });
 }
 
 async function postIngest(payload) {
@@ -236,5 +307,19 @@ async function postIngest(payload) {
     return { ok: true };
   } catch {
     return { ok: false, error: "无法连接归流，请确认桌面应用正在运行" };
+  }
+}
+
+async function checkReplay(url, headers, expectedSize, expectedType) {
+  try {
+    const result = await fetch(`${INGEST}/check`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, requestHeaders: { [url]: headers }, expectedSize, expectedType }),
+      signal: AbortSignal.timeout(3000),
+    });
+    return result.status === 204;
+  } catch {
+    return false;
   }
 }

@@ -94,7 +94,7 @@
       button.disabled = true;
       button.title = title;
       try {
-        const result = await chrome.runtime.sendMessage({ type: "guiliu:send", url: resource.url, media: resource.media, fileName: resource.fileName });
+        const result = await chrome.runtime.sendMessage({ type: "guiliu:send", url: resource.url, finalUrl: resource.finalUrl, media: resource.media, fileName: resource.fileName });
         button.textContent = result?.ok ? "已交给归流" : "发送失败";
         if (!result?.ok) button.title = result?.error ?? "请确认归流正在运行";
       } catch {

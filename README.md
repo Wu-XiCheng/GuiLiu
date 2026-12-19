@@ -248,6 +248,8 @@ npm run tauri:build                   # 产出 src-tauri/target/release/bundle/n
 
 0.9.1 改用 Windows 原生剪贴板读取，支持自定义 HTTP(S) 下载 User-Agent，并根据源站响应自动选择分片或单连接。分片停滞后可从已写入的位置重试。此版也补充了跨版本续传测试和自动化发版预检。
 
+0.9.2 完善浏览器下载接管：扩展可传递 Cookie、Referer、User-Agent 与 Authorization 等请求会话信息，接管前先验证请求以避免误取消；Windows 支持手动配置系统代理。BT 下载支持 Tracker 即时发现、停滞 DHT 重查，下载期间允许限速上传以交换分片。
+
 ## 版本
 
 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`extension/manifest.json` 四处同步，`scripts/build-engine.ps1` 会把版本注入引擎二进制。发版时先 `scripts/set-version.ps1 -Version x.y.z` 改齐，再跑一次不带参数的校验一致性。

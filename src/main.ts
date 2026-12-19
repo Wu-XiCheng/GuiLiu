@@ -1,7 +1,7 @@
 import "./style.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { api, setEngine, subscribeJobs } from "./api";
-import type { BrowserLink, EngineInfo } from "./api";
+import type { BrowserHeaders, BrowserLink, EngineInfo } from "./api";
 import { JobList, actionsFor, formatBytes, formatSpeed, STATUS_TEXT, DIAGNOSIS } from "./ui";
 import { wireContextMenu } from "./context-menu";
 import { wireRemoteSettings } from "./remote-settings";
@@ -154,6 +154,7 @@ let autostartEnabled: boolean | undefined;
 let pendingUrl = "";
 let pendingMediaURLs = new Set<string>();
 let pendingBrowserSource = "";
+let pendingBrowserHeaders: Record<string, BrowserHeaders> = {};
 let pendingInbox = new Set<string>();
 let inbox: ReturnType<typeof wireInbox>;
 let presets: ReturnType<typeof wirePresets>;
@@ -685,7 +686,17 @@ function receiveCapture(capture: BrowserLink, source: Exclude<TaskSource, "manua
   }
   if (source === "extension") void invoke("show_main_window").catch(() => {});
   const activeUrl = newTask.hidden ? "" : extractUrls(urlField.value).join("\n");
-  if (url === activeUrl || url === pendingUrl || capturedTasks.some((item) => item.url === url)) return;
+  if (url === activeUrl || url === pendingUrl) {
+    pendingBrowserHeaders = { ...pendingBrowserHeaders, ...capture.requestHeaders };
+    if (capture.sourceUrl) pendingBrowserSource = capture.sourceUrl;
+    return;
+  }
+  const queued = capturedTasks.find((item) => item.url === url);
+  if (queued) {
+    queued.requestHeaders = { ...queued.requestHeaders, ...capture.requestHeaders };
+    if (capture.sourceUrl) queued.sourceUrl = capture.sourceUrl;
+    return;
+  }
   if (capturedTasks.length >= 16) {
     toast(tr("待确认链接已满，请处理后重试"));
     return;
@@ -701,10 +712,10 @@ function receiveCapture(capture: BrowserLink, source: Exclude<TaskSource, "manua
 function openNextCapture(): void {
   if (!newTask.hidden) return;
   const next = capturedTasks.shift();
-  if (next) void openNewTask(next.url, next.source, next.fileName, next.mediaUrls, next.sourceUrl);
+  if (next) void openNewTask(next.url, next.source, next.fileName, next.mediaUrls, next.sourceUrl, [], next.requestHeaders);
 }
 
-async function openNewTask(url: string, from: TaskSource, fileName = "", mediaUrls: string[] = [], sourceUrl = "", inboxUrls: string[] = []): Promise<void> {
+async function openNewTask(url: string, from: TaskSource, fileName = "", mediaUrls: string[] = [], sourceUrl = "", inboxUrls: string[] = [], requestHeaders: Record<string, BrowserHeaders> = {}): Promise<void> {
   if (!newTask.hidden) {
     toast(tr("已有一个新建任务窗口在等确认"));
     return;
@@ -713,6 +724,7 @@ async function openNewTask(url: string, from: TaskSource, fileName = "", mediaUr
   probedDraft = "";
   pendingMediaURLs = new Set(mediaUrls.flatMap((link) => extractUrls(link)));
   pendingBrowserSource = sourceUrl;
+  pendingBrowserHeaders = requestHeaders;
   pendingInbox = new Set(inboxUrls.map(linkIdentity));
   pendingSource = from;
   const version = ++draftVersion;
@@ -770,7 +782,7 @@ async function openNewTask(url: string, from: TaskSource, fileName = "", mediaUr
   const sameDraft = () => !newTask.hidden && draftVersion === version && urlField.value === url && !pendingSeed;
 
   try {
-    const probe = await api.probe(url);
+    const probe = await api.probe(url, pendingBrowserHeaders[url]);
     if (!sameDraft()) return;
     const conns = currentSettings?.connections ?? 8;
     const size = probe.size > 0 ? formatBytes(probe.size) : tr("大小未知");
@@ -780,7 +792,7 @@ async function openNewTask(url: string, from: TaskSource, fileName = "", mediaUr
       fileNameInput.value = probe.fileName;
       fileNameInput.select();
     }
-    if (probe.finalUrl) {
+    if (probe.finalUrl && !pendingBrowserHeaders[url]) {
       urlField.value = probe.finalUrl;
       probedDraft = probe.finalUrl;
     }
@@ -797,6 +809,7 @@ function closeNewTask(): void {
   pendingUrl = "";
   probedDraft = "";
   pendingBrowserSource = "";
+  pendingBrowserHeaders = {};
   pendingInbox.clear();
   clearSeed();
   queueMicrotask(openNextCapture);
@@ -894,7 +907,7 @@ function wireCaptureOptions(): void {
     taskHint.textContent = tr("正在验证新链接…");
     taskHint.className = "save-state";
     try {
-      await api.replaceUrl(job.id, draft.url, true);
+      await api.replaceUrl(job.id, draft.url, true, pendingBrowserHeaders[draft.url]);
       closeNewTask();
       toast(tr("链接已更新，原任务将从断点继续"));
     } catch (error) {
@@ -988,6 +1001,7 @@ async function confirmNewTask(later = false): Promise<void> {
     const options = links.map((url) => ({
       ...common, url, mirrors, sha256,
       sourceUrl: links.length === 1 && url === pendingUrl ? pendingBrowserSource || undefined : undefined,
+      browserHeaders: pendingBrowserHeaders[url],
       fileName: links.length === 1 ? name || undefined : undefined,
       dir: dir || undefined,
       connections: Number.isFinite(conns) && conns > 0 ? conns : undefined,

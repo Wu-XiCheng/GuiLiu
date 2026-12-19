@@ -96,15 +96,15 @@ async function scan() {
   }
 }
 
-async function send({ url, fileName, urls, media = false, mediaUrls }) {
+async function send({ url, finalUrl, fileName, urls, media = false, mediaUrls }) {
   if (busy) return;
   busy = true;
   render();
   message("正在发送…");
   try {
     const result = await chrome.runtime.sendMessage(urls
-      ? { type: "guiliu:send-batch", urls, mediaUrls }
-      : { type: "guiliu:send", url, fileName, media });
+      ? { type: "guiliu:send-batch", urls, mediaUrls, tabId: tab.id }
+      : { type: "guiliu:send", url, finalUrl, fileName, media, tabId: tab.id });
     if (result?.ok) {
       if (urls) selected.clear();
       message("已发送，请在归流确认下载。");

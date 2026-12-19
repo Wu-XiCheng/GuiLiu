@@ -11,7 +11,10 @@ export interface BrowserLink {
   sourceUrl?: string;
   fileName?: string;
   mediaUrls?: string[];
+  requestHeaders?: Record<string, BrowserHeaders>;
 }
+
+export type BrowserHeaders = Record<string, string>;
 
 let engine: EngineInfo | null = null;
 
@@ -64,9 +67,9 @@ export const api = {
       ingestError?: string;
     }>("/api/health"),
   listJobs: () => request<JobView[]>("/api/jobs"),
-  replaceUrl: (id: string, url: string, resume = false) => request<JobView>(`/api/jobs/${id}/url`, { method: "PUT", body: JSON.stringify({ url, continue: resume }) }),
-  probe: (url: string) =>
-    request<ProbeResult>("/api/probe", { method: "POST", body: JSON.stringify({ url }) }),
+  replaceUrl: (id: string, url: string, resume = false, browserHeaders?: BrowserHeaders) => request<JobView>(`/api/jobs/${id}/url`, { method: "PUT", body: JSON.stringify({ url, continue: resume, browserHeaders }) }),
+  probe: (url: string, browserHeaders?: BrowserHeaders) =>
+    request<ProbeResult>("/api/probe", { method: "POST", body: JSON.stringify({ url, browserHeaders }) }),
   previewZIP: (url: string) => request<ZIPPreview>("/api/zip/preview", { method: "POST", body: JSON.stringify({ url }) }),
   extractZIP: (url: string, dir: string, stamp: string, selection: number[]) =>
     request<JobView[]>("/api/zip/jobs", { method: "POST", body: JSON.stringify({ url, dir, stamp, selection }) }),
@@ -90,6 +93,7 @@ export const api = {
   createJob: (payload: {
     url?: string;
     sourceUrl?: string;
+    browserHeaders?: BrowserHeaders;
     kind?: "http" | "torrent" | "media" | "site";
     site?: { depth: number; maxFiles: number };
     mirrors?: string[];
@@ -183,7 +187,7 @@ export function subscribeJobs(
     try {
       const payload = JSON.parse((ev as MessageEvent<string>).data) as BrowserLink & { urls?: string[] };
       if (typeof payload.url === "string") onIngest?.(payload);
-      else if (Array.isArray(payload.urls)) onIngest?.({ url: payload.urls.join("\n"), mediaUrls: payload.mediaUrls });
+      else if (Array.isArray(payload.urls)) onIngest?.({ url: payload.urls.join("\n"), mediaUrls: payload.mediaUrls, requestHeaders: payload.requestHeaders });
     } catch {
       /* ignore malformed ingest frames */
     }

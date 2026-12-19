@@ -55,11 +55,14 @@ type Server struct {
 const IngestPort = 17890
 
 type ingestRequest struct {
-	URL       string   `json:"url,omitempty"`
-	SourceURL string   `json:"sourceUrl,omitempty"`
-	URLs      []string `json:"urls,omitempty"`
-	FileName  string   `json:"fileName,omitempty"`
-	MediaURLs []string `json:"mediaUrls,omitempty"`
+	URL            string                             `json:"url,omitempty"`
+	SourceURL      string                             `json:"sourceUrl,omitempty"`
+	URLs           []string                           `json:"urls,omitempty"`
+	FileName       string                             `json:"fileName,omitempty"`
+	MediaURLs      []string                           `json:"mediaUrls,omitempty"`
+	RequestHeaders map[string]download.BrowserHeaders `json:"requestHeaders,omitempty"`
+	ExpectedSize   int64                              `json:"expectedSize,omitempty"`
+	ExpectedType   string                             `json:"expectedType,omitempty"`
 }
 
 // New creates the API server. token authenticates every request.
@@ -157,6 +160,7 @@ func (s *Server) StartIngest(port int) error {
 func (s *Server) ingestRoutes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ingest", s.ingestLink)
+	mux.HandleFunc("/ingest/check", s.ingestLink)
 	mux.HandleFunc("/ingest/health", s.ingestHealth)
 	return mux
 }
@@ -194,7 +198,7 @@ func (s *Server) ingestLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in ingestRequest
-	if err := decodeJSON(w, r, &in); err != nil {
+	if err := decodeJSONLimit(w, r, &in, 2<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -215,6 +219,22 @@ func (s *Server) ingestLink(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if len(in.RequestHeaders) > 50 {
+		writeErr(w, http.StatusBadRequest, "too many browser request contexts")
+		return
+	}
+	for raw, headers := range in.RequestHeaders {
+		if raw != in.URL && !slices.Contains(in.URLs, raw) {
+			writeErr(w, http.StatusBadRequest, "request headers must belong to this capture")
+			return
+		}
+		clean, err := download.ValidateBrowserHeaders(headers)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		in.RequestHeaders[raw] = clean
+	}
 	if len(in.MediaURLs) > 50 {
 		writeErr(w, http.StatusBadRequest, "too many media links")
 		return
@@ -228,6 +248,29 @@ func (s *Server) ingestLink(w http.ResponseWriter, r *http.Request) {
 	in.FileName = strings.TrimSpace(in.FileName)
 	if len(in.FileName) > 1024 || strings.ContainsAny(in.FileName, "/\\\r\n\x00") {
 		writeErr(w, http.StatusBadRequest, "invalid file name")
+		return
+	}
+	if r.URL.Path == "/ingest/check" {
+		if in.URL == "" {
+			writeErr(w, http.StatusBadRequest, "verify one HTTP(S) link")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
+		defer cancel()
+		probe, err := s.mgr.ProbeBrowser(ctx, in.URL, in.RequestHeaders[in.URL])
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "could not replay browser download")
+			return
+		}
+		kind := strings.ToLower(strings.TrimSpace(strings.SplitN(probe.ContentType, ";", 2)[0]))
+		expected := strings.ToLower(strings.TrimSpace(strings.SplitN(in.ExpectedType, ";", 2)[0]))
+		html := kind == "text/html" || kind == "application/xhtml+xml"
+		if (in.ExpectedSize > 0 && probe.Size >= 0 && probe.Size != in.ExpectedSize) ||
+			(html && expected != "" && expected != kind) {
+			writeErr(w, http.StatusBadGateway, "browser download response differs")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	select {
@@ -446,18 +489,15 @@ func (s *Server) listJobs(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) replaceJobURL(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		URL      string `json:"url"`
-		Continue bool   `json:"continue"`
+		URL            string                  `json:"url"`
+		Continue       bool                    `json:"continue"`
+		BrowserHeaders download.BrowserHeaders `json:"browserHeaders,omitempty"`
 	}
 	if err := decodeJSON(w, r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	replacement := s.mgr.ReplaceURL
-	if in.Continue {
-		replacement = s.mgr.RecoverURL
-	}
-	job, err := replacement(r.Context(), r.PathValue("id"), in.URL)
+	job, err := s.mgr.ReplaceBrowserURL(r.Context(), r.PathValue("id"), in.URL, in.Continue, in.BrowserHeaders)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -649,13 +689,14 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		URL string `json:"url"`
+		URL            string                  `json:"url"`
+		BrowserHeaders download.BrowserHeaders `json:"browserHeaders,omitempty"`
 	}
 	if err := decodeJSON(w, r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, err := s.mgr.Probe(r.Context(), in.URL)
+	res, err := s.mgr.ProbeBrowser(r.Context(), in.URL, in.BrowserHeaders)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return

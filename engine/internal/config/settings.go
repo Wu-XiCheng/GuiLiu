@@ -22,7 +22,7 @@ type Settings struct {
 	MaxConcurrent int `json:"maxConcurrent"`
 	// AutoOpenFolder reveals the finished file in Explorer.
 	AutoOpenFolder bool `json:"autoOpenFolder"`
-	// Proxy is an optional http(s) proxy URL; empty means "use environment".
+	// Proxy is an optional proxy URL; empty follows environment and OS settings.
 	Proxy string `json:"proxy"`
 	// UserAgent overrides the default User-Agent for HTTP downloads.
 	UserAgent string `json:"userAgent"`

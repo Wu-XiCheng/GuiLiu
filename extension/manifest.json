@@ -3,9 +3,9 @@
   "name": "归流下载器",
   "short_name": "归流",
   "description": "接管浏览器下载，并在网页文件和音视频旁显示归流下载按钮。",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "minimum_chrome_version": "110",
-  "permissions": ["contextMenus", "activeTab", "downloads", "webRequest", "webNavigation", "storage"],
+  "permissions": ["contextMenus", "activeTab", "downloads", "webRequest", "webNavigation", "storage", "cookies"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "background": {
     "service_worker": "background.js",

@@ -81,13 +81,13 @@ func NewManager(settings *config.Store, dataDir string) (*Manager, error) {
 	}
 	m.siteLogins, m.siteLoginsErr = config.OpenSiteLogins(settings.DataDir())
 	m.client = m.newClient()
-	m.torrents = bittorrent.NewWithNetwork(func() string {
+	m.torrents = bittorrent.NewWithNetworkAndProxy(func() string {
 		dir, err := m.settings.DownloadDir()
 		if err != nil {
 			return ""
 		}
 		return dir
-	}, filepath.Join(dataDir, "torrents"), func() config.BTNetwork { return *m.settings.Get().BTNetwork })
+	}, filepath.Join(dataDir, "torrents"), func() config.BTNetwork { return *m.settings.Get().BTNetwork }, m.settings.HTTPProxy)
 	if err := m.load(); err != nil {
 		log.Printf("guiliu: loading saved jobs: %v", err)
 	}
@@ -194,14 +194,8 @@ func normalizePriority(p string) string {
 }
 
 func (m *Manager) newClient() *http.Client {
-	proxy := http.ProxyFromEnvironment
-	if p := strings.TrimSpace(m.settings.Get().Proxy); p != "" {
-		if u, err := neturl.Parse(p); err == nil && u.Host != "" {
-			proxy = http.ProxyURL(u)
-		}
-	}
 	tr := &http.Transport{
-		Proxy:                 proxy,
+		Proxy:                 m.settings.HTTPProxy,
 		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		MaxIdleConns:          64,
 		MaxIdleConnsPerHost:   32,
@@ -257,6 +251,14 @@ func (m *Manager) CreateHTTP(rawURL, sourceURL, dir, fileName string, connection
 	if err != nil {
 		return JobView{}, err
 	}
+	headers, err := ValidateBrowserHeaders(plan.BrowserHeaders)
+	if err != nil {
+		return JobView{}, err
+	}
+	sealed, err := sealBrowserHeaders(headers)
+	if err != nil {
+		return JobView{}, err
+	}
 	if connections <= 0 {
 		connections = m.defaultConnections()
 	}
@@ -269,6 +271,7 @@ func (m *Manager) CreateHTTP(rawURL, sourceURL, dir, fileName string, connection
 	}
 	j := newJob(m, rawURL, dir, strings.TrimSpace(fileName), connections)
 	j.sourceURL = sourceURL
+	j.browserHeaders, j.browserSession = headers, sealed
 	j.mirrors, j.expectedSHA256 = mirrors, digest
 	j.dirAuto = automatic
 	j.priority = normalizePriority(priority)
@@ -490,11 +493,11 @@ func (m *Manager) Resume(id string) error {
 // ReplaceURL refreshes an expired HTTP URL. Reusing existing bytes requires a
 // strong matching validator and range support on the replacement server.
 func (m *Manager) ReplaceURL(ctx context.Context, id, raw string) (JobView, error) {
-	return m.replaceURL(ctx, id, raw, false)
+	return m.ReplaceBrowserURL(ctx, id, raw, false, nil)
 }
 
 func (m *Manager) RecoverURL(ctx context.Context, id, raw string) (JobView, error) {
-	return m.replaceURL(ctx, id, raw, true)
+	return m.ReplaceBrowserURL(ctx, id, raw, true, nil)
 }
 
 func sameHTTPFilePath(old, next string) bool {
@@ -504,7 +507,7 @@ func sameHTTPFilePath(old, next string) bool {
 		strings.EqualFold(original.Host, replacement.Host) && original.EscapedPath() == replacement.EscapedPath()
 }
 
-func (m *Manager) replaceURL(ctx context.Context, id, raw string, resume bool) (JobView, error) {
+func (m *Manager) ReplaceBrowserURL(ctx context.Context, id, raw string, resume bool, headers BrowserHeaders) (JobView, error) {
 	raw = strings.TrimSpace(raw)
 	u, err := neturl.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
@@ -516,11 +519,22 @@ func (m *Manager) replaceURL(ctx context.Context, id, raw string, resume bool) (
 	}
 	j.mu.RLock()
 	oldURL, oldUpdated, allowed := j.URL, j.updatedAt, j.canReplaceURLLocked()
+	if headers == nil && raw == oldURL {
+		headers = j.browserHeaders
+	}
 	j.mu.RUnlock()
 	if !allowed {
 		return JobView{}, errors.New("请先暂停此 HTTP 下载")
 	}
-	probe, err := Probe(ctx, m.client, raw)
+	headers, err = ValidateBrowserHeaders(headers)
+	if err != nil {
+		return JobView{}, err
+	}
+	sealed, err := sealBrowserHeaders(headers)
+	if err != nil {
+		return JobView{}, err
+	}
+	probe, err := Probe(withBrowserHeaders(ctx, raw, headers), m.client, raw)
 	if err != nil {
 		return JobView{}, fmt.Errorf("新链接不可用: %w", err)
 	}
@@ -544,6 +558,7 @@ func (m *Manager) replaceURL(ctx context.Context, id, raw string, resume bool) (
 		j.lastModified = probe.LastModified
 	}
 	j.URL = raw
+	j.browserHeaders, j.browserSession = headers, sealed
 	j.finalURL = probe.FinalURL
 	j.status = StatusPaused
 	j.errMsg = ""
@@ -799,6 +814,8 @@ func jobFromPersisted(m *Manager, p *persistedJob) *Job {
 		finalURL:           p.FinalURL,
 		mirrors:            p.Mirrors,
 		sourceURL:          p.SourceURL,
+		browserHeaders:     openBrowserHeaders(p.BrowserSession),
+		browserSession:     p.BrowserSession,
 		strictResume:       p.StrictResume,
 		checksum:           p.Checksum,
 		verifySHA256:       p.VerifySHA256,
@@ -881,6 +898,10 @@ func jobFromPersisted(m *Manager, p *persistedJob) *Job {
 
 // Probe inspects a URL without creating a job.
 func (m *Manager) Probe(ctx context.Context, rawURL string) (*ProbeResult, error) {
+	return m.ProbeBrowser(ctx, rawURL, nil)
+}
+
+func (m *Manager) ProbeBrowser(ctx context.Context, rawURL string, headers BrowserHeaders) (*ProbeResult, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return nil, errors.New("URL is required")
@@ -888,7 +909,11 @@ func (m *Manager) Probe(ctx context.Context, rawURL string) (*ProbeResult, error
 	if !strings.Contains(rawURL, "://") {
 		rawURL = "https://" + rawURL
 	}
-	return Probe(ctx, m.client, rawURL)
+	clean, err := ValidateBrowserHeaders(headers)
+	if err != nil {
+		return nil, err
+	}
+	return Probe(withBrowserHeaders(ctx, rawURL, clean), m.client, rawURL)
 }
 
 // Reveal opens the containing folder with the file selected.

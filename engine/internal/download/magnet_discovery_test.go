@@ -15,6 +15,7 @@ import (
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
+	"guiliu/engine/internal/config"
 )
 
 func TestPublicMagnetFindsMetadataThroughSupplementalTracker(t *testing.T) {
@@ -51,6 +52,10 @@ func TestPublicMagnetFindsMetadataThroughSupplementalTracker(t *testing.T) {
 	}
 	announced := make(chan struct{}, 1)
 	tracker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Host != "tracker.example.invalid" {
+			http.Error(w, "original tracker unavailable", http.StatusBadGateway)
+			return
+		}
 		if r.URL.Query().Has("info_hash") {
 			select {
 			case announced <- struct{}{}:
@@ -63,8 +68,14 @@ func TestPublicMagnetFindsMetadataThroughSupplementalTracker(t *testing.T) {
 		_ = bencode.NewEncoder(w).Encode(map[string]any{"interval": 300, "peers": string(peers[:])})
 	}))
 	defer tracker.Close()
-	addresses := []string{tracker.URL + "/announce"}
-	job, err := m.CreatePlannedTorrent("magnet:?xt=urn:btih:"+meta.HashInfoBytes().HexString(), nil, "", "", nil, Plan{}, TorrentOptions{Trackers: addresses})
+	addresses := []string{"http://tracker.example.invalid/announce"}
+	if _, err := m.settings.Update(func(s *config.Settings) {
+		s.TorrentTrackers = addresses
+		s.Proxy = tracker.URL
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := m.CreatePlannedTorrent("magnet:?xt=urn:btih:"+meta.HashInfoBytes().HexString()+"&tr=http%3A%2F%2F127.0.0.1%3A1%2Fannounce", nil, "", "", nil, Plan{}, TorrentOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +83,7 @@ func TestPublicMagnetFindsMetadataThroughSupplementalTracker(t *testing.T) {
 	if waiting.BT == nil || waiting.BT.MetadataReady || waiting.BT.BootstrapActive {
 		t.Fatal("unconfirmed magnet should wait for metadata without supplemental announces")
 	}
-	public := true
+	public := false
 	if _, err := m.SetTorrentTrackers(job.ID, addresses, &public); err != nil {
 		t.Fatal(err)
 	}
@@ -127,5 +138,38 @@ func TestPrivateMetadataRestoresOriginalTrackers(t *testing.T) {
 	restored := replacement.Metainfo()
 	if got := restored.UpvertedAnnounceList(); !reflect.DeepEqual([][]string(got), [][]string{{base}}) {
 		t.Fatalf("unexpected private tracker list: %v", got)
+	}
+}
+
+func TestAutomaticDiscoveryAddsTrackersWhenMagnetAlreadyHasOne(t *testing.T) {
+	m, _ := newTestManager(t)
+	base, extra := "http://127.0.0.1:1/announce", "http://127.0.0.1:2/announce"
+	if _, err := m.settings.Update(func(s *config.Settings) {
+		s.BTNetwork.BootstrapTrackers = true
+		s.TorrentTrackers = []string{extra}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	magnet := "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&tr=http%3A%2F%2F127.0.0.1%3A1%2Fannounce"
+	view, err := m.CreatePlannedTorrent(magnet, nil, "", "", nil, Plan{Later: true}, TorrentOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, _ := m.job(view.ID)
+	tor, err := job.openTorrent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.mu.Lock()
+	job.applyTrackersLocked(false)
+	if job.bt.TrackerCount != 1 {
+		job.mu.Unlock()
+		t.Fatal("automatic discovery must wait for its grace period")
+	}
+	job.applyTrackersLocked(true)
+	job.mu.Unlock()
+	meta := tor.Metainfo()
+	if got := meta.UpvertedAnnounceList(); !reflect.DeepEqual([][]string(got), [][]string{{base}, {extra}}) {
+		t.Fatalf("existing tracker prevented supplemental discovery: %v", got)
 	}
 }

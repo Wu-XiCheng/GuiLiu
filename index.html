@@ -434,7 +434,7 @@
                         <button class="ghost-btn" type="button" data-tracker-source="xiu2">导入 XIU2 精选</button>
                       </div>
                       <p class="field-note" id="tracker-import-status" role="status"></p>
-                      <label class="setting-switch"><span><strong>为无 Tracker 的公开磁力补充元数据来源</strong><small>等待约 8 秒后，将磁力哈希提交到补充 Tracker。仅用于公开资源。</small></span><input type="checkbox" role="switch" id="bt-bootstrap" /></label>
+                      <label class="setting-switch"><span><strong>为公开磁力自动补充元数据来源</strong><small>等待约 8 秒后，向已配置或内置的公开 Tracker 查找节点。仅用于公开资源。</small></span><input type="checkbox" role="switch" id="bt-bootstrap" /></label>
                       <p class="field-note">导入会合并并去重。已确认的私有种子使用自带的 Tracker。</p>
                     </section>
                     <section class="setting-card">
@@ -672,7 +672,7 @@
             </label>
             <label class="form-row" id="new-public-magnet-row" hidden>
               <span class="form-label">公开磁力</span>
-              <span class="form-control"><span class="inline-check"><input id="new-public-magnet" type="checkbox" /> 允许用补充 Tracker 获取元数据</span></span>
+              <span class="form-control"><span class="inline-check"><input id="new-public-magnet" type="checkbox" /> 允许用全局或内置公开 Tracker 获取元数据</span></span>
             </label>
             <label class="form-row" id="new-select-files-row" hidden>
               <span class="form-label">文件选择</span>
@@ -773,7 +773,7 @@
           <form class="field" id="edit-job-trackers" hidden>
             <label class="field-label" for="job-trackers">本任务补充 Tracker</label>
             <textarea id="job-trackers" rows="3" spellcheck="false" placeholder="每行一个地址，可留空"></textarea>
-            <label class="setting-switch" id="job-public-magnet-row" hidden><span><strong>用补充 Tracker 获取元数据</strong><small>仅用于公开磁力。会向补充 Tracker 提交该磁力的哈希。</small></span><input id="job-public-magnet" type="checkbox" /></label>
+            <label class="setting-switch" id="job-public-magnet-row" hidden><span><strong>用全局或内置公开 Tracker 获取元数据</strong><small>仅用于公开磁力。会向这些 Tracker 提交磁力哈希。</small></span><input id="job-public-magnet" type="checkbox" /></label>
             <div class="extension-actions">
               <button class="ghost-btn" id="import-job-trackers" type="button">导入 ngosang 精选</button>
               <button class="ghost-btn" id="save-job-trackers" type="submit">保存 Tracker</button>

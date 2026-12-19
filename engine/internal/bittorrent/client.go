@@ -9,11 +9,14 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
@@ -28,6 +31,7 @@ type Client struct {
 	dataDir func() string
 	metaDir string // where .torrent copies are kept
 	network func() config.BTNetwork
+	proxy   func(*http.Request) (*url.URL, error)
 
 	mu            sync.Mutex
 	cl            *torrent.Client
@@ -42,7 +46,11 @@ func New(dataDir func() string, metaDir string) *Client {
 }
 
 func NewWithNetwork(dataDir func() string, metaDir string, network func() config.BTNetwork) *Client {
-	return &Client{dataDir: dataDir, metaDir: metaDir, network: network}
+	return NewWithNetworkAndProxy(dataDir, metaDir, network, http.ProxyFromEnvironment)
+}
+
+func NewWithNetworkAndProxy(dataDir func() string, metaDir string, network func() config.BTNetwork, proxy func(*http.Request) (*url.URL, error)) *Client {
+	return &Client{dataDir: dataDir, metaDir: metaDir, network: network, proxy: proxy}
 }
 
 // DataDir reports the directory torrent payload lands in.
@@ -68,7 +76,7 @@ func (c *Client) handle() (*torrent.Client, error) {
 		return nil, fmt.Errorf("prepare torrent meta dir: %w", err)
 	}
 
-	cl, status, err := startNetwork(dir, c.network())
+	cl, status, err := startNetworkWithProxy(dir, c.network(), c.proxy)
 	if err != nil {
 		return nil, fmt.Errorf("start bittorrent client: %w", err)
 	}
@@ -167,6 +175,40 @@ func (c *Client) AddPeers(t *torrent.Torrent, addrs []string) {
 	}
 	if len(infos) > 0 {
 		t.AddPeers(infos)
+	}
+}
+
+// RefreshDHT supplements the library's long-lived searches when a transfer
+// has stalled. Each extra announce is bounded and tied to the job lifetime.
+func (c *Client) RefreshDHT(ctx context.Context, t *torrent.Torrent) {
+	if ctx.Err() != nil || t == nil {
+		return
+	}
+	c.mu.Lock()
+	cl := c.cl
+	c.mu.Unlock()
+	if cl == nil {
+		return
+	}
+	for _, server := range cl.DhtServers() {
+		go func() {
+			if info := t.Info(); ctx.Err() != nil || (info != nil && info.Private != nil && *info.Private) {
+				return
+			}
+			done, stop, err := t.AnnounceToDht(server)
+			if err != nil {
+				return
+			}
+			defer stop()
+			timer := time.NewTimer(30 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+			case <-t.Closed():
+			case <-done:
+			case <-timer.C:
+			}
+		}()
 	}
 }
 

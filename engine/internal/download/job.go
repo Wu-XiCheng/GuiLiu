@@ -26,14 +26,16 @@ type Job struct {
 	ID  string
 	URL string
 
-	mu            sync.RWMutex
-	finalURL      string
-	mirrors       []string
-	mirrorSources []mirrorSource
-	sourceURL     string
-	fileName      string
-	path          string
-	dir           string
+	mu             sync.RWMutex
+	finalURL       string
+	mirrors        []string
+	mirrorSources  []mirrorSource
+	sourceURL      string
+	browserHeaders BrowserHeaders
+	browserSession []byte
+	fileName       string
+	path           string
+	dir            string
 	// dirAuto means the destination directory came from settings, so the
 	// category rule may pick a subfolder for it. dirSorted makes that happen
 	// once: a re-prepare after a changed remote file must not nest folders.
@@ -269,7 +271,7 @@ func (j *Job) start() {
 		j.mu.Unlock()
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(withBrowserHeaders(context.Background(), j.URL, j.browserHeaders))
 	j.ctx, j.cancel = ctx, cancel
 	j.done = make(chan struct{})
 	j.doneOnce = sync.Once{}
@@ -656,7 +658,7 @@ func (j *Job) downloadSegment(ctx context.Context, idx int, file *os.File) error
 	seg := j.segments[idx]
 	ranges := j.supportsRange
 	rawURL := j.finalURL
-	if rawURL == "" {
+	if rawURL == "" || len(j.browserHeaders) > 0 {
 		rawURL = j.URL
 	}
 	sources := []string{rawURL}
@@ -759,7 +761,7 @@ func (j *Job) fetchInto(ctx context.Context, file *os.File, seg Segment, ranges 
 		valid := ok && start == seg.Start+done && end == seg.End && parseContentRangeTotal(value) == j.totalSize &&
 			(resp.ContentLength < 0 || resp.ContentLength == end-start+1)
 		if j.strictResume && (resp.StatusCode != http.StatusPartialContent || !valid ||
-			resp.Header.Get("ETag") != j.etag || !sameHTTPFilePath(rawURL, resp.Request.URL.String())) {
+			resp.Header.Get("ETag") != j.etag || !sameHTTPFilePath(j.finalURL, resp.Request.URL.String())) {
 			return replacementChangedError
 		}
 		if resp.StatusCode == http.StatusPartialContent {
@@ -912,6 +914,7 @@ func (j *Job) finish() {
 		j.completedAt = &now
 		j.errMsg = ""
 		j.issue = ""
+		j.browserHeaders, j.browserSession = nil, nil
 	}
 	j.updatedAt = time.Now()
 	path := j.path
@@ -956,6 +959,7 @@ func (j *Job) pause() error {
 	j.mu.RUnlock()
 	if handle != nil {
 		handle.DisallowDataDownload()
+		handle.DisallowDataUpload()
 	}
 	if cancel != nil {
 		cancel()
@@ -1054,6 +1058,7 @@ func (j *Job) cancelJob() error {
 		return errors.New("job already completed")
 	}
 	j.status = StatusCanceled
+	j.browserHeaders, j.browserSession = nil, nil
 	j.errMsg = ""
 	j.updatedAt = time.Now()
 	j.segDone = nil

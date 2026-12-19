@@ -21,6 +21,16 @@ const torrentMetaType = "application/x-bittorrent"
 const publicTrackerGrace = 8 * time.Second
 const maxBootstrapTrackers = 24
 
+// Fallbacks for explicitly enabled public discovery when the user has not
+// configured a tracker list. UDP and HTTP(S) cover different networks.
+var publicFallbackTrackers = []string{
+	"udp://tracker.opentrackr.org:1337/announce",
+	"udp://open.stealth.si:80/announce",
+	"udp://tracker.torrent.eu.org:451/announce",
+	"http://tracker.dler.com:6969/announce",
+	"https://tracker.aburaya.live:443/announce",
+}
+
 // openTorrent hands the job to the torrent client and returns its handle. The
 // handle survives a pause so resuming does not re-announce or re-verify.
 func (j *Job) openTorrent() (*torrent.Torrent, error) {
@@ -106,6 +116,15 @@ func (j *Job) executeTorrent() {
 	}
 	var selected []*torrent.File
 	total := t.Length()
+	// Uploading a limited amount during an active transfer lets peers exchange
+	// pieces with us. Continued seeding is still explicitly enabled by the user.
+	t.AllowDataUpload()
+	uploadActive := true
+	defer func() {
+		if uploadActive {
+			t.DisallowDataUpload()
+		}
+	}()
 	t.AllowDataDownload()
 	if selection == nil {
 		t.DownloadAll()
@@ -129,6 +148,7 @@ func (j *Job) executeTorrent() {
 
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
+	lastProgress, nextDiscovery := int64(-1), time.Now().Add(30*time.Second)
 	for {
 		select {
 		case <-j.ctx.Done():
@@ -140,8 +160,21 @@ func (j *Job) executeTorrent() {
 			}
 			j.publishTorrentProgress(t, done)
 			if complete {
+				t.DisallowDataUpload()
+				uploadActive = false
 				j.finishTorrent(total)
 				return
+			}
+			if done != lastProgress {
+				lastProgress, nextDiscovery = done, time.Now().Add(30*time.Second)
+			} else if time.Now().After(nextDiscovery) {
+				nextDiscovery = time.Now().Add(90 * time.Second)
+				if !privateTorrent(t) {
+					j.mu.Lock()
+					j.applyTrackersLocked(true)
+					j.mu.Unlock()
+					j.mgr.torrents.RefreshDHT(j.ctx, t)
+				}
 			}
 		}
 	}
@@ -149,6 +182,7 @@ func (j *Job) executeTorrent() {
 
 func (j *Job) waitForMetadata(t *torrent.Torrent) bool {
 	started := time.Now()
+	nextDiscovery := started.Add(30 * time.Second)
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	j.mu.Lock()
@@ -170,6 +204,12 @@ func (j *Job) waitForMetadata(t *torrent.Torrent) bool {
 			j.mu.Lock()
 			j.applyTrackersLocked(time.Since(started) >= publicTrackerGrace)
 			j.mu.Unlock()
+			if time.Now().After(nextDiscovery) {
+				nextDiscovery = time.Now().Add(90 * time.Second)
+				if !privateTorrent(t) {
+					j.mgr.torrents.RefreshDHT(j.ctx, t)
+				}
+			}
 		}
 	}
 }
@@ -223,23 +263,25 @@ func (j *Job) applyTrackersLocked(allowAutomatic bool) {
 	}
 	settings := j.mgr.settings.Get()
 	pending := info == nil
-	originalCount := j.bt.TrackerCount
-	if j.trackersApplied {
-		originalCount = countTrackerURLs(j.baseTrackers)
+	publicDiscovery := j.publicMagnet || (settings.BTNetwork.BootstrapTrackers && (!pending || allowAutomatic))
+	// A per-task tracker was supplied explicitly and can discover metadata
+	// immediately. The global list requires public-discovery opt-in until the
+	// private flag is known.
+	var global []string
+	if !pending || publicDiscovery {
+		global = settings.TorrentTrackers
+		if len(global) == 0 && len(j.trackers) == 0 && publicDiscovery {
+			global = publicFallbackTrackers
+		}
 	}
-	mayBootstrap := j.publicMagnet || (allowAutomatic && settings.BTNetwork.BootstrapTrackers && originalCount == 0)
 	if !j.trackersApplied {
-		if len(j.trackers) == 0 && len(settings.TorrentTrackers) == 0 || pending && !mayBootstrap {
+		if len(j.trackers) == 0 && len(global) == 0 {
 			return
 		}
 		meta := j.torrent.Metainfo()
 		j.baseTrackers = meta.UpvertedAnnounceList()
 		j.currentTrackers = j.baseTrackers
 		j.trackersApplied = true
-	}
-	if pending && !mayBootstrap {
-		j.replaceTrackerTiersLocked(j.baseTrackers, false)
-		return
 	}
 	tiers := slices.Clone(j.baseTrackers)
 	seen := make(map[string]bool)
@@ -249,7 +291,7 @@ func (j *Job) applyTrackersLocked(allowAutomatic bool) {
 		}
 	}
 	added := 0
-	for _, list := range [][]string{j.trackers, settings.TorrentTrackers} {
+	for _, list := range [][]string{j.trackers, global} {
 		for _, tracker := range list {
 			if pending && added >= maxBootstrapTrackers {
 				break

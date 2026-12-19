@@ -84,6 +84,8 @@ func TestIngestAcceptsBrowserResourceAndLegacyLink(t *testing.T) {
 	}{
 		{`{"url":"https://example.com/report?download=1","fileName":"季度报告.pdf"}`, "chrome-extension://example", http.StatusAccepted, ingestRequest{URL: "https://example.com/report?download=1", FileName: "季度报告.pdf"}},
 		{`{"url":"https://example.com/demo.zip"}`, "chrome-extension://example", http.StatusAccepted, ingestRequest{URL: "https://example.com/demo.zip"}},
+		{`{"url":"https://example.com/demo.zip","requestHeaders":{"https://example.com/demo.zip":{"cookie":"session=test","referer":"https://example.com/","range":"bytes=99-"}}}`, "chrome-extension://example", http.StatusAccepted, ingestRequest{URL: "https://example.com/demo.zip", RequestHeaders: map[string]download.BrowserHeaders{"https://example.com/demo.zip": {"Cookie": "session=test", "Referer": "https://example.com/"}}}},
+		{`{"url":"https://example.com/demo.zip","requestHeaders":{"https://elsewhere.example/demo.zip":{"cookie":"session=test"}}}`, "chrome-extension://example", http.StatusBadRequest, ingestRequest{}},
 		{`{"urls":["https://example.com/a.zip","https://example.com/b.zip"]}`, "chrome-extension://example", http.StatusAccepted, ingestRequest{URLs: []string{"https://example.com/a.zip", "https://example.com/b.zip"}}},
 		{`{"urls":["https://example.com/a.zip","https://example.com/stream"],"mediaUrls":["https://example.com/stream"]}`, "chrome-extension://example", http.StatusAccepted, ingestRequest{URLs: []string{"https://example.com/a.zip", "https://example.com/stream"}, MediaURLs: []string{"https://example.com/stream"}}},
 		{`{"url":"https://example.com/a.zip","mediaUrls":["https://example.com/unrelated"]}`, "chrome-extension://example", http.StatusBadRequest, ingestRequest{}},
@@ -108,6 +110,43 @@ func TestIngestAcceptsBrowserResourceAndLegacyLink(t *testing.T) {
 			if tc.status == http.StatusAccepted {
 				t.Fatalf("ingest %s: link was not queued", tc.body)
 			}
+		}
+	}
+}
+
+func TestIngestChecksReplayBeforeHandoff(t *testing.T) {
+	s, _, _ := newTestServer(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != "session=test" {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("Please sign in"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		http.ServeContent(w, r, "file.zip", time.Time{}, strings.NewReader("download"))
+	}))
+	defer upstream.Close()
+	address := upstream.URL + "/file.zip"
+	for _, authorized := range []bool{false, true} {
+		payload := ingestRequest{URL: address, ExpectedSize: 8, ExpectedType: "application/zip"}
+		want := http.StatusBadGateway
+		if authorized {
+			payload.RequestHeaders = map[string]download.BrowserHeaders{address: {"Cookie": "session=test"}}
+			want = http.StatusNoContent
+		}
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/ingest/check", strings.NewReader(string(body)))
+		request.Header.Set("Origin", "chrome-extension://test")
+		response := httptest.NewRecorder()
+		s.ingestRoutes().ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatalf("authorized=%v: status %d, want %d", authorized, response.Code, want)
+		}
+		if len(s.ingest) != 0 {
+			t.Fatal("replay check queued a task")
 		}
 	}
 }

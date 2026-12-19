@@ -30,7 +30,10 @@ func (s *Server) loadTrackers(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "未知 Tracker 来源")
 		return
 	}
-	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = s.settings.HTTPProxy
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	for _, address := range urls {

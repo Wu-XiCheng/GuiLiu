@@ -3,6 +3,9 @@ package bittorrent
 import (
 	"fmt"
 	"net"
+	"net/http"
+	"net/url"
+	"time"
 
 	"github.com/anacrolix/torrent"
 	"golang.org/x/time/rate"
@@ -33,15 +36,29 @@ func (c *Client) NetworkStatus() NetworkStatus {
 }
 
 func startNetwork(dir string, config config.BTNetwork) (*torrent.Client, NetworkStatus, error) {
+	return startNetworkWithProxy(dir, config, http.ProxyFromEnvironment)
+}
+
+func startNetworkWithProxy(dir string, config config.BTNetwork, proxy func(*http.Request) (*url.URL, error)) (*torrent.Client, NetworkStatus, error) {
 	cfg := torrent.NewDefaultClientConfig()
 	cfg.DataDir = dir
 	cfg.Seed = true
 	cfg.UploadRateLimiter = rate.NewLimiter(256*1024, 32*1024)
 	cfg.NoDefaultPortForwarding = !config.PortMapping
 	cfg.UpnpID = "GuiLiu BT"
-	cfg.EstablishedConnsPerTorrent = 80
-	cfg.HalfOpenConnsPerTorrent = 40
-	cfg.TotalHalfOpenConns = 120
+	cfg.HTTPProxy = proxy
+	cfg.TrackerDialContext = (&net.Dialer{Timeout: 12 * time.Second}).DialContext
+	cfg.FailedAnnounceMinInterval = 20 * time.Second
+	cfg.FailedAnnounceMaxInterval = 5 * time.Minute
+	cfg.EstablishedConnsPerTorrent = 100
+	cfg.HalfOpenConnsPerTorrent = 60
+	cfg.TotalHalfOpenConns = 180
+	cfg.TorrentPeersHighWater = 1000
+	cfg.TorrentPeersLowWater = 100
+	cfg.DialRateLimiter = rate.NewLimiter(25, 25)
+	cfg.HandshakesTimeout = 8 * time.Second
+	cfg.NominalDialTimeout = 15 * time.Second
+	cfg.StealRequestGrace = 250 * time.Millisecond
 
 	var err error
 	for _, port := range []int{config.Port, 0} {

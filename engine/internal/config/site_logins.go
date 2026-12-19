@@ -24,6 +24,10 @@ type SiteLogins struct {
 	entries map[string]SiteLogin
 }
 
+// Browser sessions use the same Windows user-bound protection as site logins.
+func ProtectBrowserSession(data []byte) ([]byte, error)   { return protectSiteLogins(data) }
+func UnprotectBrowserSession(data []byte) ([]byte, error) { return unprotectSiteLogins(data) }
+
 func OpenSiteLogins(dir string) (*SiteLogins, error) {
 	store := &SiteLogins{path: filepath.Join(dir, "site-logins.dat"), entries: make(map[string]SiteLogin)}
 	raw, err := os.ReadFile(store.path)

@@ -30,6 +30,7 @@ func (j *Job) persistedLocked() persistedJob {
 		FinalURL:             j.finalURL,
 		Mirrors:              append([]string(nil), j.mirrors...),
 		SourceURL:            j.sourceURL,
+		BrowserSession:       j.browserSession,
 		StrictResume:         j.strictResume,
 		Checksum:             j.checksum,
 		VerifySHA256:         j.verifySHA256,

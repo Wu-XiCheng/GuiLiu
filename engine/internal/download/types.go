@@ -24,11 +24,12 @@ const (
 
 // Plan controls when a new download may enter the scheduler.
 type Plan struct {
-	Later   bool       `json:"later,omitempty"`
-	StartAt *time.Time `json:"startAt,omitempty"`
-	Mirrors []string   `json:"mirrors,omitempty"`
-	SHA256  string     `json:"sha256,omitempty"`
-	QueueID string     `json:"queueId,omitempty"`
+	Later          bool           `json:"later,omitempty"`
+	StartAt        *time.Time     `json:"startAt,omitempty"`
+	Mirrors        []string       `json:"mirrors,omitempty"`
+	SHA256         string         `json:"sha256,omitempty"`
+	QueueID        string         `json:"queueId,omitempty"`
+	BrowserHeaders BrowserHeaders `json:"browserHeaders,omitempty"`
 }
 
 type TorrentOptions struct {
@@ -155,6 +156,7 @@ type persistedJob struct {
 	Mirrors              []string      `json:"mirrors,omitempty"`
 	FinalURL             string        `json:"finalUrl"`
 	SourceURL            string        `json:"sourceUrl,omitempty"`
+	BrowserSession       []byte        `json:"browserSession,omitempty"`
 	StrictResume         bool          `json:"strictResume,omitempty"`
 	Checksum             string        `json:"checksum,omitempty"`
 	VerifySHA256         bool          `json:"verifySHA256,omitempty"`

@@ -35,6 +35,7 @@ try {
     Invoke-Step 'pwsh' @('-NoProfile', '-File', 'scripts/set-version.ps1')
     Invoke-Step 'pwsh' @('-NoProfile', '-File', 'scripts/test-engine.ps1')
     Invoke-Step 'node' @('scripts/test-capture-rules.mjs')
+    Invoke-Step 'node' @('scripts/test-browser-context.mjs')
     Invoke-Step 'node' @('scripts/test-media-capture.mjs')
 
     $phoneArgs = @('-NoProfile', '-File', 'scripts/build-phone.ps1')

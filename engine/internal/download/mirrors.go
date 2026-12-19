@@ -62,7 +62,7 @@ func (j *Job) probeSources(ctx context.Context) (*ProbeResult, []mirrorSource, e
 	var reference *ProbeResult
 	out := make([]mirrorSource, 0, len(probes))
 	seen := make(map[string]bool)
-	for _, p := range probes {
+	for index, p := range probes {
 		if p == nil {
 			continue
 		}
@@ -73,7 +73,11 @@ func (j *Job) probeSources(ctx context.Context) (*ProbeResult, []mirrorSource, e
 			continue
 		}
 		seen[p.FinalURL] = true
-		out = append(out, mirrorSource{url: p.FinalURL, ranges: p.Ranges})
+		address := p.FinalURL
+		if index == 0 && len(j.browserHeaders) > 0 {
+			address = j.URL
+		}
+		out = append(out, mirrorSource{url: address, ranges: p.Ranges})
 	}
 	if reference == nil {
 		if err := ctx.Err(); err != nil {
